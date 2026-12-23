@@ -314,5 +314,21 @@ item, `q' again closed, back at the session."
   (should-not (seq-some (lambda (f) (and (symbolp f) (string-prefix-p "agent-panel" (symbol-name f))))
                         (default-value 'agent-shell-incoming-notification-functions))))
 
+(ert-deftest agent-panel-mode-gates ()
+  "Loaded, it changes nothing until `agent-panel-mode' is on; turned off,
+it takes back the hook and the key it added."
+  (let ((key (kbd "C-c C-j")))
+    (should-not agent-panel-mode)
+    (should-not (memq #'agent-panel--install agent-shell-mode-hook))
+    (should-not (lookup-key agent-shell-mode-map key))
+    (unwind-protect
+        (progn
+          (agent-panel-mode 1)
+          (should (memq #'agent-panel--install agent-shell-mode-hook))
+          (should (eq (lookup-key agent-shell-mode-map key) #'agent-panel-open)))
+      (agent-panel-mode -1))
+    (should-not (memq #'agent-panel--install agent-shell-mode-hook))
+    (should-not (lookup-key agent-shell-mode-map key))))
+
 (provide 'agent-panel-tests)
 ;;; agent-panel-tests.el ends here

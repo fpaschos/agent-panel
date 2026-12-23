@@ -1,5 +1,24 @@
 ;;; agent-panel-codex.el --- Codex extras for the agent panel -*- lexical-binding: t; -*-
 
+;; Copyright (C) 2026 Fotis Paschos
+
+;; Author: Fotis Paschos
+
+;; This file is not part of GNU Emacs.
+
+;; This program is free software; you can redistribute it and/or modify
+;; it under the terms of the GNU General Public License as published by
+;; the Free Software Foundation, either version 3 of the License, or
+;; (at your option) any later version.
+
+;; This program is distributed in the hope that it will be useful,
+;; but WITHOUT ANY WARRANTY; without even the implied warranty of
+;; MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+;; GNU General Public License for more details.
+
+;; You should have received a copy of the GNU General Public License
+;; along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
 ;;; Commentary:
 
 ;; What codex-acp adds to standard ACP: a subagent's start and end as tool
@@ -49,7 +68,7 @@ Return the subagent task this call ends, as ((THREAD . STATUS))."
     'subagent))
 
 (defun agent-panel-codex--source (item)
-  "A Codex subagent's rollout, by its thread id."
+  "ITEM's rollout, when it is a subagent: by its thread id."
   (when-let* (((eq (agent-panel-item-kind item) 'subagent))
               (thread (agent-panel-item-task-id item))
               ((string-match-p "\\`[[:xdigit:]-]+\\'" thread)))

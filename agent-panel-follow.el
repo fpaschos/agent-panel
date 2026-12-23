@@ -1,5 +1,24 @@
 ;;; agent-panel-follow.el --- The live buffer of a subagent or shell -*- lexical-binding: t; -*-
 
+;; Copyright (C) 2026 Fotis Paschos
+
+;; Author: Fotis Paschos
+
+;; This file is not part of GNU Emacs.
+
+;; This program is free software; you can redistribute it and/or modify
+;; it under the terms of the GNU General Public License as published by
+;; the Free Software Foundation, either version 3 of the License, or
+;; (at your option) any later version.
+
+;; This program is distributed in the hope that it will be useful,
+;; but WITHOUT ANY WARRANTY; without even the implied warranty of
+;; MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+;; GNU General Public License for more details.
+
+;; You should have received a copy of the GNU General Public License
+;; along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
 ;;; Commentary:
 
 ;; A read-only buffer per item, shown in one window reused beside the
@@ -25,8 +44,12 @@
 (declare-function agent-panel-item-label-or-kind "agent-panel")
 (declare-function agent-panel-list-show "agent-panel")
 (declare-function agent-panel--redraw "agent-panel")
-(declare-function +my/tiling-split "tiling")
-(defvar +my/focus-new-windows)
+
+(defcustom agent-panel-split-function #'split-window-right
+  "The function that makes the panel's window beside the session's.
+Called with no arguments in the session's window; it returns the new window."
+  :type 'function
+  :group 'agent-panel)
 
 (defvar-local agent-panel-follow--item nil "The item this buffer shows.")
 (defvar-local agent-panel-follow--offset 0 "Bytes of the source read so far.")
@@ -259,13 +282,14 @@ j    its row in the chat      q          back to the list"
 (declare-function evil-set-initial-state "evil-core")
 (declare-function evil-define-key* "evil-core")
 
-(defun agent-panel-follow-evil-keys (mode map)
-  "Under evil, MODE starts in normal state with MAP's keys there too.
-One list of keys: evil's normal state would shadow the plain ones.
-Only MAP's own keys: its parent, `special-mode-map', would bring `q'
-as `quit-window'."
-  (with-eval-after-load 'evil
-    (evil-set-initial-state mode 'normal)
+(defun agent-panel-follow-evil-keys (map)
+  "Under evil, start this mode in normal state with MAP's keys there too.
+Called from a mode's body, before evil sets the buffer's state.  One
+list of keys: evil's normal state would shadow the plain ones.  Only
+MAP's own keys: its parent, `special-mode-map', would bring `q' as
+`quit-window'."
+  (when (featurep 'evil)
+    (evil-set-initial-state major-mode 'normal)
     (map-keymap-internal (lambda (key command)
                            ;; Evil keeps its state maps here too: keymaps, not commands.
                            (when (commandp command)
@@ -296,12 +320,10 @@ as `quit-window'."
 \\{agent-panel-follow-mode-map}"
   (setq-local header-line-format '(:eval (agent-panel-follow--header)))
   (setq-local truncate-lines nil)
-  ;; evil-snipe's minor-mode map would take `s' before ours: off here.
-  (when (fboundp 'evil-snipe-local-mode) (evil-snipe-local-mode -1))
   (add-hook 'post-command-hook #'agent-panel-follow--moved nil t)
-  (add-hook 'kill-buffer-hook #'agent-panel-follow--tail-stop nil t))
+  (add-hook 'kill-buffer-hook #'agent-panel-follow--tail-stop nil t)
+  (agent-panel-follow-evil-keys agent-panel-follow-mode-map))
 
-(agent-panel-follow-evil-keys 'agent-panel-follow-mode agent-panel-follow-mode-map)
 
 (defun agent-panel-follow--moved ()
   "Moving up stops following; reaching the end follows again."
@@ -331,11 +353,8 @@ as `quit-window'."
                           (not (eq agent-panel-follow--window from)))
                      agent-panel-follow--window
                    (with-selected-window from
-                     ;; The user's tiling split keeps tabs and clicks right;
-                     ;; a plain split when it is missing or fails.
-                     (or (and (fboundp '+my/tiling-split)
-                              (let ((+my/focus-new-windows nil))
-                                (condition-case nil (+my/tiling-split) (error nil))))
+                     ;; A plain split when the user's fails.
+                     (or (condition-case nil (funcall agent-panel-split-function) (error nil))
                          (split-window-right))))))
     (set-window-buffer window buffer)
     (set-window-dedicated-p window nil)

@@ -1,5 +1,24 @@
 ;;; agent-panel-claude.el --- Claude Code extras for the agent panel -*- lexical-binding: t; -*-
 
+;; Copyright (C) 2026 Fotis Paschos
+
+;; Author: Fotis Paschos
+
+;; This file is not part of GNU Emacs.
+
+;; This program is free software; you can redistribute it and/or modify
+;; it under the terms of the GNU General Public License as published by
+;; the Free Software Foundation, either version 3 of the License, or
+;; (at your option) any later version.
+
+;; This program is distributed in the hope that it will be useful,
+;; but WITHOUT ANY WARRANTY; without even the implied warranty of
+;; MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+;; GNU General Public License for more details.
+
+;; You should have received a copy of the GNU General Public License
+;; along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
 ;;; Commentary:
 
 ;; What claude-agent-acp's `_meta.claudeCode' adds to standard ACP:
@@ -149,7 +168,7 @@ The `.meta.json' of a subagent the agent stopped says nothing; this does."
                             (or (getenv "CLAUDE_CONFIG_DIR") "~/.claude"))))))
 
 (defun agent-panel-claude--source (item)
-  "A foreground subagent's transcript, found by its tool-call id."
+  "ITEM's transcript, when it is a foreground subagent: by its tool-call id."
   (when (eq (agent-panel-item-kind item) 'subagent)
     (when-let* ((dir (agent-panel-claude--session-dir item)))
       (seq-some (lambda (meta-file)

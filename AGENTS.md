@@ -1,11 +1,12 @@
 # agent-panel
 
 An Emacs Lisp package: a one-line strip under an [agent-shell](https://github.com/xenodium/agent-shell) session's input
-showing its running subagents and background shells, and a panel beside it (`C-c C-j`, Doom `SPC m p`): their list,
+showing its running subagents and background shells, and a panel beside it (`C-c C-j`): their list,
 then per item a read-only live buffer; `q` goes up a level. It only looks. This file is for agents working on this
 repository.
 
-A local repo, no remote yet. `~/.config/doom/.local/config.el` loads it with one line. The ticket is hbr-45 in the
+A local repo, no remote yet. `~/.config/doom/.local/config.el` turns `agent-panel-mode` on and holds the personal
+setup (`SPC m p`, the tiling split, evil-snipe off): keep that out of the package. The tickets are hbr-45 and hbr-47 in the
 home's Beads (`/Users/fpaschos/Dev/Work/sapp/harbor-home`).
 
 ## Rules
@@ -15,7 +16,9 @@ home's Beads (`/Users/fpaschos/Dev/Work/sapp/harbor-home`).
   guarded: the adapter's process for the ps scan (`agent-panel--adapter-pid`) and a tool call's chat row for `j`
   (`agent-panel-follow--row`). Declare no client capability; add nothing to
   `agent-shell-incoming-notification-functions`; never touch agent-shell's overlays or state. The one write is the
-  `C-c C-j` key in `agent-shell-mode-map`.
+  `C-c C-j` key in `agent-shell-mode-map`, while `agent-panel-mode` is on.
+- Nothing at load: hooks, keys and timers start with `agent-panel-mode`, and turning it off takes them back. No
+  `with-eval-after-load` in the package (package-lint): evil's keys are set from the modes' bodies.
 - The base (`agent-panel-track.el`) reads the tool call as agent-shell merges it: ACP's `kind`, `status`, `title`,
   `rawInput`, plus agent-shell's `:description` and `:permission-request-id`. Each agent's extras live in their own
   file and register in `agent-panel-extras` under their agent (`:update` runs for every agent and claims the item;
@@ -43,8 +46,8 @@ home's Beads (`/Users/fpaschos/Dev/Work/sapp/harbor-home`).
 
 ## Checks
 
-`make deps` once (agent-shell, acp, shell-maker at the commits `~/.config/doom/packages.el` pins), then `make compile`
-(warnings are errors) and `make test` pass. Tests are black-box ERT scenarios that replay ACP traffic recorded from real
+`make deps` once (agent-shell, acp, shell-maker at the commits `~/.config/doom/packages.el` pins, and package-lint),
+then `make compile` (warnings are errors), `make lint` (package-lint and checkdoc) and `make test` pass. Tests are black-box ERT scenarios that replay ACP traffic recorded from real
 sessions (`tests/fixtures/*.eld`) and fake files on disk; they run in `emacs -Q --batch`, never in the user's Emacs.
 
 To record new traffic: subscribe a function to a throwaway session (`agent-shell-new-temp-shell`) that appends

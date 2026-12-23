@@ -1,22 +1,46 @@
 ;;; agent-panel.el --- Running subagents and shells under the agent-shell input -*- lexical-binding: t; -*-
 
+;; Copyright (C) 2026 Fotis Paschos
+
 ;; Author: Fotis Paschos
+;; URL: https://github.com/fpaschos/agent-panel
 ;; Version: 0.1.0
-;; Package-Requires: ((emacs "29.1") (agent-shell "1.0"))
+;; Package-Requires: ((emacs "29.1") (agent-shell "1.0.8"))
 ;; Keywords: tools, convenience
+
+;; This file is not part of GNU Emacs.
+
+;; This program is free software; you can redistribute it and/or modify
+;; it under the terms of the GNU General Public License as published by
+;; the Free Software Foundation, either version 3 of the License, or
+;; (at your option) any later version.
+
+;; This program is distributed in the hope that it will be useful,
+;; but WITHOUT ANY WARRANTY; without even the implied warranty of
+;; MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+;; GNU General Public License for more details.
+
+;; You should have received a copy of the GNU General Public License
+;; along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 ;;; Commentary:
 
-;; A one-line strip under an agent-shell session's input shows its running
-;; subagents and background shells.  `C-c C-j' (Doom: SPC m p) opens a
-;; panel beside it: their list, then per item a read-only live buffer of
-;; its work (agent-panel-follow.el); `q' goes back up.  It only looks: it
-;; subscribes to agent-shell's events (`agent-shell-subscribe-to'),
-;; declares no client capability, adds nothing to
-;; `agent-shell-incoming-notification-functions', and changes nothing that
-;; agent-shell draws; it adds one key to its map.  Two private reads, both
-;; guarded: the adapter's process, for the ps scan that tells a background
-;; shell's end, and a tool call's row in the chat, for `j'.
+;; With `agent-panel-mode' on, a one-line strip under each agent-shell
+;; session's input shows its running subagents and background shells, and
+;; `C-c C-j' opens a panel beside it: their list, then per item a
+;; read-only live buffer of its work (agent-panel-follow.el); `q' goes back
+;; up.  Loading the package changes nothing until the mode is on.
+;;
+;;   (with-eval-after-load 'agent-shell (agent-panel-mode 1))
+;;
+;; It only looks: it subscribes to agent-shell's events
+;; (`agent-shell-subscribe-to'), declares no client capability, adds
+;; nothing to `agent-shell-incoming-notification-functions', and changes
+;; nothing that agent-shell draws; the mode adds one key to its map.  Two
+;; private reads, both guarded: the adapter's process, for the ps scan that
+;; tells a background shell's end, and a tool call's row in the chat, for
+;; `j'.  See `agent-panel-split-function' and `agent-panel-key-hint' to fit
+;; it to a setup.
 
 ;;; Code:
 
@@ -25,14 +49,11 @@
 (require 'agent-panel-codex)
 (require 'agent-panel-follow)
 
-(declare-function agent-shell-subscribe-to "agent-shell")
+(require 'agent-shell)
+
 (declare-function agent-shell-unsubscribe "agent-shell")
 (defvar agent-shell--state)
 (defvar agent-shell-mode-map)
-
-(defgroup agent-panel nil
-  "Running subagents and shells of agent-shell sessions."
-  :group 'tools)
 
 (defface agent-panel-running '((t :inherit warning))
   "The dot of a running item."
@@ -50,8 +71,19 @@
   "The strip's text."
   :group 'agent-panel)
 
-(defconst agent-panel-done-for 10
-  "Seconds a finished item stays on the strip.")
+(defcustom agent-panel-done-seconds 10
+  "Seconds a finished item stays on the strip."
+  :type 'natnum
+  :group 'agent-panel)
+
+(defcustom agent-panel-key-hint "C-c C-j"
+  "The key the mode line names after its count, or nil for none.
+Set it to the key you open the panel with, as \"SPC m p\"."
+  :type '(choice (const :tag "None" nil) string)
+  :group 'agent-panel)
+
+(defconst agent-panel--mode-line-entry '(:eval (agent-panel--mode-line))
+  "What a session's `mode-line-misc-info' gets.")
 
 (defconst agent-panel-poll-every '(3 10 30)
   "Seconds between polls for the ends ACP never sends.
@@ -84,14 +116,15 @@ Slower while nothing changes.")
         (_ (or (agent-panel-item-tool item) (agent-panel-item-raw-kind item) "tool")))))
 
 (defun agent-panel--strip-items (items now)
-  "The ITEMS the strip shows at NOW: failed ones not opened, running
-ones, and the ended ones for `agent-panel-done-for' seconds."
+  "The ITEMS the strip shows at NOW.
+Failed ones not opened, running ones, and the ended ones for
+`agent-panel-done-seconds' seconds."
   (seq-filter (lambda (item)
                 (pcase (and (not (agent-panel-item-earlier item)) (agent-panel-item-status item))
                   ('nil nil)
                   ('running t)
                   ('failed (not (agent-panel-item-seen item)))
-                  (_ (< (- now (agent-panel-item-ended item)) agent-panel-done-for))))
+                  (_ (< (- now (agent-panel-item-ended item)) agent-panel-done-seconds))))
               items))
 
 (defun agent-panel--entry (item now)
@@ -172,11 +205,13 @@ Each item by name while they fit; else counts, a failed one still by name."
     (agent-panel-list-refresh (current-buffer))))
 
 (defun agent-panel--mode-line ()
-  "The mode line's \"● N SPC m p\" while N items run, else nil."
+  "The mode line's \"● N\" and `agent-panel-key-hint' while N items run."
   (let ((n (seq-count (lambda (i) (eq (agent-panel-item-status i) 'running)) (agent-panel-items))))
     (when (> n 0)
-      (concat (propertize (format "● %d SPC m p" n) 'face 'agent-panel-running
-                          'help-echo "Running subagents and shells: SPC m p, C-c C-j")
+      (concat (propertize (concat (format "● %d" n)
+                                  (and agent-panel-key-hint (concat " " agent-panel-key-hint)))
+                          'face 'agent-panel-running
+                          'help-echo "Running subagents and shells: `agent-panel-open' shows them")
               " "))))
 
 ;; ====== TIMERS ======
@@ -331,13 +366,18 @@ The one private read (agent-shell has no public accessor)."
   (setq agent-panel--items nil agent-panel--overlay nil agent-panel--token nil))
 
 (defun agent-panel--install ()
-  "Follow this agent-shell session."
+  "Follow this `agent-shell' session."
   (unless agent-panel--token
     (setq agent-panel--token
           (agent-shell-subscribe-to :shell-buffer (current-buffer) :on-event #'agent-panel--on-event))
-    (setq-local mode-line-misc-info
-                (cons '(:eval (agent-panel--mode-line)) (default-value 'mode-line-misc-info)))
+    (setq-local mode-line-misc-info (cons agent-panel--mode-line-entry mode-line-misc-info))
     (add-hook 'kill-buffer-hook #'agent-panel--clean-up nil t)))
+
+(defun agent-panel--uninstall ()
+  "Stop following this `agent-shell' session."
+  (agent-panel--clean-up)
+  (setq-local mode-line-misc-info (remove agent-panel--mode-line-entry mode-line-misc-info))
+  (remove-hook 'kill-buffer-hook #'agent-panel--clean-up t))
 
 (defun agent-panel--session ()
   "The session of the current buffer: itself, or a panel buffer's."
@@ -392,11 +432,9 @@ c    copy its id              o    open the file it reads
 \\{agent-panel-list-mode-map}"
   (setq-local header-line-format '(:eval (agent-panel-list--header)))
   (setq-local truncate-lines t)
-  ;; evil-snipe's minor-mode map would take `s' before ours: off here.
-  (when (fboundp 'evil-snipe-local-mode) (evil-snipe-local-mode -1))
-  (hl-line-mode 1))
+  (hl-line-mode 1)
+  (agent-panel-follow-evil-keys agent-panel-list-mode-map))
 
-(agent-panel-follow-evil-keys 'agent-panel-list-mode agent-panel-list-mode-map)
 
 (defun agent-panel-list--buffer (session)
   "SESSION's list buffer, made when it has none."
@@ -513,16 +551,28 @@ only for a preview go when it ends."
           (kill-buffer buffer))))
     (when item (agent-panel-follow-open item))))
 
-;; ====== SETUP ======
+;; ====== THE MODE ======
 
-(with-eval-after-load 'agent-shell
-  (define-key agent-shell-mode-map (kbd "C-c C-j") #'agent-panel-open)
-  (when (fboundp 'map!)
-    (eval '(map! :map agent-shell-mode-map :localleader :desc "Subagents and shells" "p" #'agent-panel-open) t))
-  (add-hook 'agent-shell-mode-hook #'agent-panel--install)
+(defun agent-panel--setup (on)
+  "Follow every `agent-shell' session when ON, else none.
+ON also binds `agent-panel-open' in `agent-shell-mode-map'."
+  (define-key agent-shell-mode-map (kbd "C-c C-j") (and on #'agent-panel-open))
+  (if on
+      (add-hook 'agent-shell-mode-hook #'agent-panel--install)
+    (remove-hook 'agent-shell-mode-hook #'agent-panel--install))
   (dolist (buffer (buffer-list))
     (with-current-buffer buffer
-      (when (derived-mode-p 'agent-shell-mode) (agent-panel--install)))))
+      (when (derived-mode-p 'agent-shell-mode)
+        (if on (agent-panel--install) (agent-panel--uninstall))))))
+
+;;;###autoload
+(define-minor-mode agent-panel-mode
+  "Show what `agent-shell' sessions run in the background.
+On, each session gets a strip under its input with its running
+subagents and shells, and \\<agent-shell-mode-map>\\[agent-panel-open] opens their panel beside it."
+  :global t
+  :group 'agent-panel
+  (agent-panel--setup agent-panel-mode))
 
 (provide 'agent-panel)
 ;;; agent-panel.el ends here

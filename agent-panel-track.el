@@ -1,5 +1,24 @@
 ;;; agent-panel-track.el --- The items of a session, from ACP events -*- lexical-binding: t; -*-
 
+;; Copyright (C) 2026 Fotis Paschos
+
+;; Author: Fotis Paschos
+
+;; This file is not part of GNU Emacs.
+
+;; This program is free software; you can redistribute it and/or modify
+;; it under the terms of the GNU General Public License as published by
+;; the Free Software Foundation, either version 3 of the License, or
+;; (at your option) any later version.
+
+;; This program is distributed in the hope that it will be useful,
+;; but WITHOUT ANY WARRANTY; without even the implied warranty of
+;; MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+;; GNU General Public License for more details.
+
+;; You should have received a copy of the GNU General Public License
+;; along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
 ;;; Commentary:
 
 ;; The model: one table per session buffer, keyed by tool-call id.  Every
@@ -54,8 +73,14 @@ The others run for ITEM's own agent only:
 :record (ITEM RECORD): show RECORD, a parsed line of ITEM's source, in
   its live buffer (current).")
 
-(defconst agent-panel-long-after 10
-  "Seconds a tool call runs before it gets an item as a long call.")
+(defgroup agent-panel nil
+  "Running subagents and shells of `agent-shell' sessions."
+  :group 'tools)
+
+(defcustom agent-panel-long-call-seconds 10
+  "Seconds any other tool call runs before it is shown as a long call."
+  :type 'natnum
+  :group 'agent-panel)
 
 (defconst agent-panel-never-kinds '("read" "edit" "delete" "move" "search")
   "ACP kinds that never get an item.")
@@ -180,13 +205,13 @@ In the session buffer.  Return the item."
     item))
 
 (defun agent-panel-track-promote ()
-  "Make items of the candidates running for `agent-panel-long-after' seconds.
+  "Show the candidates that ran `agent-panel-long-call-seconds' as items.
 A command becomes a shell, any other call a long one."
   (let ((now (agent-panel--now)))
     (dolist (item (agent-panel-items nil t))
       (when (and (agent-panel--candidate-p item)
                  (not (agent-panel-item-permission item))
-                 (>= (- now (agent-panel-item-started item)) agent-panel-long-after))
+                 (>= (- now (agent-panel-item-started item)) agent-panel-long-call-seconds))
         (setf (agent-panel-item-kind item)
               (if (equal (agent-panel-item-raw-kind item) "execute") 'shell 'long))
         (setq agent-panel--changed t)))))
@@ -202,8 +227,10 @@ A command becomes a shell, any other call a long one."
                (eq (agent-panel-item-status item) 'running))
       (agent-panel--set-status item 'done))))
 
-(defconst agent-panel-history 100
-  "How many items a session keeps, the oldest earlier ones dropped first.")
+(defcustom agent-panel-history 100
+  "How many items a session's panel keeps; the oldest earlier ones go first."
+  :type 'natnum
+  :group 'agent-panel)
 
 (defun agent-panel-track-prompt ()
   "Make the ended items earlier ones on a new prompt.
