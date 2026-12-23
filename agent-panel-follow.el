@@ -273,7 +273,8 @@ j    its row in the chat      q          back to the list"
               "")
             (if agent-panel-follow--follow "" (propertize "   [not following: F]" 'face 'shadow))
             ;; The keys, at the right: where they work, not to be remembered.
-            (propertize " " 'display `(space :align-to (- right ,(string-width agent-panel-follow-hint) 1)))
+            ;; Two spaces at least: the align collapses when the title is wider.
+            "  " (propertize " " 'display `(space :align-to (- right ,(string-width agent-panel-follow-hint) 1)))
             (propertize agent-panel-follow-hint 'face 'shadow))))
 
 

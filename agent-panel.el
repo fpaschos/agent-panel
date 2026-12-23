@@ -411,7 +411,8 @@ c    copy its id              o    open the file it reads
   "The list's header line: its session, and its keys."
   (concat " " (propertize "Agent panel" 'face 'bold) " · "
           (if (buffer-live-p agent-panel-list--session) (buffer-name agent-panel-list--session) "session gone")
-          (propertize " " 'display `(space :align-to (- right ,(string-width agent-panel-list-hint) 1)))
+          ;; Two spaces at least: the align collapses when the title is wider.
+          "  " (propertize " " 'display `(space :align-to (- right ,(string-width agent-panel-list-hint) 1)))
           (propertize agent-panel-list-hint 'face 'shadow)))
 
 (defvar-keymap agent-panel-list-mode-map
