@@ -261,10 +261,15 @@ j    its row in the chat      q          back to the list"
 
 (defun agent-panel-follow-evil-keys (mode map)
   "Under evil, MODE starts in normal state with MAP's keys there too.
-One list of keys: evil's normal state would shadow the plain ones."
+One list of keys: evil's normal state would shadow the plain ones.
+Only MAP's own keys: its parent, `special-mode-map', would bring `q'
+as `quit-window'."
   (with-eval-after-load 'evil
     (evil-set-initial-state mode 'normal)
-    (map-keymap (lambda (key command) (evil-define-key* 'normal map (vector key) command))
+    (map-keymap-internal (lambda (key command)
+                           ;; Evil keeps its state maps here too: keymaps, not commands.
+                           (when (commandp command)
+                             (evil-define-key* 'normal map (vector key) command)))
                 map)))
 
 (defvar-keymap agent-panel-follow-mode-map
