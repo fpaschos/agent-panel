@@ -1,0 +1,9 @@
+{"type":"user","message":{"role":"user","content":"Count the .el files at the top of the repo."}}
+{"type":"attachment","attachment":{"type":"environment"}}
+{"type":"user","message":{"role":"user","content":"<system-reminder>not shown</system-reminder>"}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"I'll count them."}]}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_1","name":"Bash","input":{"command":"ls *.el | wc -l"}}]}}
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_1","content":"56"}]}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"There are 56 files."}]}}
+this line is not JSON and is skipped
+{"type":"new-record-type","whatever":true}

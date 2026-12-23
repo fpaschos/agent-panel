@@ -1,0 +1,517 @@
+;;; agent-panel.el --- Running subagents and shells under the agent-shell input -*- lexical-binding: t; -*-
+
+;; Author: Fotis Paschos
+;; Version: 0.1.0
+;; Package-Requires: ((emacs "29.1") (agent-shell "1.0"))
+;; Keywords: tools, convenience
+
+;;; Commentary:
+
+;; A one-line strip under an agent-shell session's input shows its running
+;; subagents and background shells; `C-c C-j' (SPC m p) opens a panel beside it: their list, and
+;; per item a read-only live buffer of its work (agent-panel-follow.el).  It only
+;; looks: it subscribes to agent-shell's events (`agent-shell-subscribe-to'),
+;; declares no client capability, adds nothing to
+;; `agent-shell-incoming-notification-functions', and changes nothing that
+;; agent-shell draws.  One private read: the adapter's process, for the ps
+;; scan that tells a background shell's end.
+
+;;; Code:
+
+(require 'agent-panel-track)
+(require 'agent-panel-claude)
+(require 'agent-panel-codex)
+(require 'agent-panel-follow)
+
+(declare-function agent-shell-subscribe-to "agent-shell")
+(declare-function agent-shell-unsubscribe "agent-shell")
+(defvar agent-shell--state)
+(defvar agent-shell-mode-map)
+
+(defgroup agent-panel nil
+  "Running subagents and shells of agent-shell sessions."
+  :group 'tools)
+
+(defface agent-panel-running '((t :inherit warning))
+  "The dot of a running item."
+  :group 'agent-panel)
+
+(defface agent-panel-done '((t :inherit success))
+  "The mark of a finished item."
+  :group 'agent-panel)
+
+(defface agent-panel-failed '((t :inherit error))
+  "The mark of a failed item."
+  :group 'agent-panel)
+
+(defface agent-panel-dim '((t :inherit shadow))
+  "The strip's text."
+  :group 'agent-panel)
+
+(defconst agent-panel-done-for 10
+  "Seconds a finished item stays on the strip.")
+
+(defconst agent-panel-poll-every '(3 10 30)
+  "Seconds between polls for the ends ACP never sends.
+Slower while nothing changes.")
+
+(defvar-local agent-panel--token nil "This session's subscription.")
+(defvar-local agent-panel--overlay nil "The strip's overlay.")
+(defvar-local agent-panel--tick nil "The timer redrawing the strip each second.")
+(defvar-local agent-panel--poll nil "The timer of the next poll.")
+(defvar-local agent-panel--poll-step 0 "How many polls in a row changed nothing.")
+(defvar-local agent-panel--ps nil "The ps process of a poll, running.")
+(defvar-local agent-panel--sizes nil "The waiting items' file sizes at the last poll.")
+
+;; ====== THE STRIP ======
+
+(defun agent-panel--mark (item)
+  "ITEM's mark: a dot, a tick, a cross."
+  (pcase (agent-panel-item-status item)
+    ('running (propertize "●" 'face 'agent-panel-running))
+    ('failed (propertize "✗" 'face 'agent-panel-failed))
+    ('stopped (propertize "■" 'face 'agent-panel-dim))
+    (_ (propertize "✓" 'face 'agent-panel-done))))
+
+(defun agent-panel-item-label-or-kind (item)
+  "What ITEM is, in a word: its label, else its kind."
+  (or (agent-panel-item-label item)
+      (pcase (agent-panel-item-kind item)
+        ('subagent "agent") ('shell "shell")
+        (_ (or (agent-panel-item-tool item) (agent-panel-item-raw-kind item) "tool")))))
+
+(defun agent-panel--strip-items (items now)
+  "The ITEMS the strip shows at NOW: failed ones not opened, running
+ones, and the ended ones for `agent-panel-done-for' seconds."
+  (seq-filter (lambda (item)
+                (pcase (and (not (agent-panel-item-earlier item)) (agent-panel-item-status item))
+                  ('nil nil)
+                  ('running t)
+                  ('failed (not (agent-panel-item-seen item)))
+                  (_ (< (- now (agent-panel-item-ended item)) agent-panel-done-for))))
+              items))
+
+(defun agent-panel--entry (item now)
+  "ITEM on the strip, at NOW."
+  (concat (agent-panel--mark item) " "
+          (propertize (concat (agent-panel-item-label-or-kind item) " · "
+                              (truncate-string-to-width (or (agent-panel-item-title item) "") 40 nil nil "…"))
+                      'face 'agent-panel-dim)
+          (if (eq (agent-panel-item-status item) 'running)
+              (propertize (concat " " (agent-panel-duration (agent-panel-item-elapsed item now)))
+                          'face 'agent-panel-dim)
+            "")))
+
+(defun agent-panel--count (n one)
+  "N things called ONE, as \"2 agents\"."
+  (format "%d %s%s" n one (if (= n 1) "" "s")))
+
+(defun agent-panel-strip (items width &optional now)
+  "The strip's text for ITEMS in WIDTH columns at NOW, or nil when empty.
+Each item by name while they fit; else counts, a failed one still by name."
+  (let* ((now (or now (agent-panel--now)))
+         (shown (agent-panel--strip-items items now))
+         (failed (seq-filter (lambda (i) (eq (agent-panel-item-status i) 'failed)) shown))
+         (others (seq-remove (lambda (i) (eq (agent-panel-item-status i) 'failed)) shown))
+         (sep "   "))
+    (when shown
+      (let ((full (mapconcat (lambda (i) (agent-panel--entry i now)) (append failed others) sep)))
+        (if (<= (string-width full) width)
+            full
+          (let* ((running (seq-filter (lambda (i) (eq (agent-panel-item-status i) 'running)) others))
+                 (agents (seq-count (lambda (i) (eq (agent-panel-item-kind i) 'subagent)) running))
+                 (shells (seq-count (lambda (i) (eq (agent-panel-item-kind i) 'shell)) running))
+                 (calls (- (length running) agents shells))
+                 (ended (- (length others) (length running)))
+                 (counts (string-join
+                          (delq nil (list (and (> agents 0) (agent-panel--count agents "agent"))
+                                          (and (> shells 0) (agent-panel--count shells "shell"))
+                                          (and (> calls 0) (agent-panel--count calls "call"))))
+                          " · ")))
+            (truncate-string-to-width
+             (string-join
+              (delq nil (append (mapcar (lambda (i) (agent-panel--entry i now)) failed)
+                                (list (and running (concat (propertize "●" 'face 'agent-panel-running)
+                                                           " " (propertize counts 'face 'agent-panel-dim)))
+                                      (and (> ended 0) (concat (propertize "✓" 'face 'agent-panel-done)
+                                                               " " (propertize (format "%d done" ended)
+                                                                               'face 'agent-panel-dim))))))
+              (propertize " · " 'face 'agent-panel-dim))
+             width nil nil "…")))))))
+
+(defun agent-panel--width ()
+  "The width of the session's window, or 80."
+  (let ((window (get-buffer-window (current-buffer) t)))
+    (max 20 (- (if window (window-max-chars-per-line window) 80) 4))))
+
+(defun agent-panel--draw ()
+  "Draw the strip under the input, or take it away."
+  (let ((text (agent-panel-strip (agent-panel-items) (agent-panel--width))))
+    (if (not text)
+        (when (overlayp agent-panel--overlay)
+          (delete-overlay agent-panel--overlay)
+          (setq agent-panel--overlay nil))
+      (unless (and (overlayp agent-panel--overlay) (overlay-buffer agent-panel--overlay))
+        ;; Empty, both ends advancing: it stays at the end, after the input.
+        (setq agent-panel--overlay (make-overlay (point-max) (point-max) nil t t))
+        (overlay-put agent-panel--overlay 'agent-panel t)
+        (overlay-put agent-panel--overlay 'priority 100))
+      (unless (= (overlay-start agent-panel--overlay) (point-max))
+        (move-overlay agent-panel--overlay (point-max) (point-max)))
+      ;; The cursor on the space: on the input's line, not after the strip
+      ;; (Emacs draws none on an overlay string's newline).
+      (let ((string (concat (propertize " " 'cursor t) "\n  " text)))
+        (unless (equal (overlay-get agent-panel--overlay 'after-string) string)
+          (overlay-put agent-panel--overlay 'after-string string))))
+    (setq agent-panel--changed nil)
+    (force-mode-line-update)
+    (agent-panel-follow-refresh-headers (current-buffer))
+    (agent-panel-list-refresh (current-buffer))))
+
+(defun agent-panel--mode-line ()
+  "The mode line's \"● N\" while something runs."
+  (let ((n (seq-count (lambda (i) (eq (agent-panel-item-status i) 'running)) (agent-panel-items))))
+    (when (> n 0)
+      (concat (propertize (format "● %d SPC m p" n) 'face 'agent-panel-running
+                          'help-echo "Running subagents and shells: SPC m p, C-c C-j")
+              " "))))
+
+;; ====== TIMERS ======
+
+(defun agent-panel--needs-tick-p ()
+  "Non-nil while the strip shows something or a candidate runs."
+  (or (agent-panel--strip-items (agent-panel-items) (agent-panel--now))
+      (agent-panel-track-candidates-p)))
+
+(defun agent-panel--tick (buffer)
+  "Each second in BUFFER: promote long calls, redraw, stop when idle."
+  (when (buffer-live-p buffer)
+    (with-current-buffer buffer
+      (agent-panel-track-promote)
+      (agent-panel--draw)
+      (unless (agent-panel--needs-tick-p)
+        (agent-panel--stop-tick)))))
+
+(defun agent-panel--stop-tick ()
+  "Stop the strip's timer."
+  (when (timerp agent-panel--tick) (cancel-timer agent-panel--tick))
+  (setq agent-panel--tick nil))
+
+(defun agent-panel--changed ()
+  "The items changed: redraw, run the timers they need."
+  (agent-panel--draw)
+  (when (and (null agent-panel--tick) (agent-panel--needs-tick-p))
+    (setq agent-panel--tick (run-at-time 1 1 #'agent-panel--tick (current-buffer))))
+  (agent-panel--schedule-poll))
+
+(defun agent-panel--schedule-poll (&optional reset)
+  "Poll later, if an item waits on a poll; RESET starts again at 3 s."
+  (when reset (setq agent-panel--poll-step 0))
+  (cond ((not (agent-panel-track-waiting))
+         (agent-panel--stop-poll))
+        ((or reset (null agent-panel--poll))
+         (when (timerp agent-panel--poll) (cancel-timer agent-panel--poll))
+         (setq agent-panel--poll
+               (run-at-time (nth (min agent-panel--poll-step (1- (length agent-panel-poll-every)))
+                                 agent-panel-poll-every)
+                            nil #'agent-panel--poll (current-buffer))))))
+
+(defun agent-panel--stop-poll ()
+  "Stop polling."
+  (when (timerp agent-panel--poll) (cancel-timer agent-panel--poll))
+  (setq agent-panel--poll nil))
+
+(defun agent-panel--adapter-pid ()
+  "The pid of the session's adapter process, or nil.
+The one private read (agent-shell has no public accessor)."
+  (when-let* (((boundp 'agent-shell--state))
+              (process (ignore-errors (map-elt (map-elt agent-shell--state :client) :process)))
+              ((processp process))
+              ((process-live-p process)))
+    (process-id process)))
+
+(defun agent-panel--ps-under (text pid)
+  "The command lines of the processes under PID, from ps's TEXT."
+  (let ((children (make-hash-table)) (args (make-hash-table)) under)
+    (dolist (line (split-string text "\n" t))
+      (when (string-match "\\`\\s-*\\([0-9]+\\)\\s-+\\([0-9]+\\)\\s-+\\(.*\\)\\'" line)
+        (let ((p (string-to-number (match-string 1 line))))
+          (push p (gethash (string-to-number (match-string 2 line)) children))
+          (puthash p (match-string 3 line) args))))
+    (let ((queue (gethash pid children)) seen)
+      (while queue
+        (let ((p (pop queue)))
+          (unless (memq p seen)
+            (push p seen)
+            (push (gethash p args) under)
+            (setq queue (append (gethash p children) queue))))))
+    under))
+
+(defun agent-panel--poll-with (buffer context)
+  "Poll BUFFER's waiting items with CONTEXT; schedule the next."
+  (when (buffer-live-p buffer)
+    (with-current-buffer buffer
+      (setq agent-panel--poll nil)
+      (let ((sizes (agent-panel--source-sizes)))
+        (cond ((agent-panel-track-poll context)
+               (setq agent-panel--poll-step 0)
+               (agent-panel--changed))
+              ;; Output still coming is a change too: keep looking often.
+              ((not (equal sizes agent-panel--sizes))
+               (setq agent-panel--poll-step 0)
+               (agent-panel--schedule-poll))
+              (t (cl-incf agent-panel--poll-step)
+                 (agent-panel--schedule-poll)))
+        (setq agent-panel--sizes sizes)))))
+
+(defun agent-panel--source-sizes ()
+  "The sizes of the waiting items' files, a list."
+  (mapcar (lambda (item)
+            (when-let* ((file (agent-panel-item-source item)))
+              (file-attribute-size (file-attributes (file-truename file)))))
+          (agent-panel-track-waiting)))
+
+(defun agent-panel--poll (buffer)
+  "Look for the ends ACP never sends in BUFFER: files, then processes."
+  (when (buffer-live-p buffer)
+    (with-current-buffer buffer
+      (let ((pid (agent-panel--adapter-pid)))
+        (if (not (and pid (seq-some (lambda (i) (eq (agent-panel-item-kind i) 'shell))
+                                    (agent-panel-track-waiting))))
+            (agent-panel--poll-with buffer nil)
+          (unless (process-live-p agent-panel--ps)
+            (let ((out (generate-new-buffer " *agent-panel-ps*"))
+                  (default-directory temporary-file-directory))
+              (setq agent-panel--ps
+                    (make-process
+                     :name "agent-panel-ps" :buffer out :noquery t :connection-type 'pipe
+                     :command '("ps" "-A" "-o" "pid=" "-o" "ppid=" "-o" "command=")
+                     :sentinel
+                     (lambda (process _event)
+                       (unless (process-live-p process)
+                         (let ((text (with-current-buffer out (buffer-string))))
+                           (kill-buffer out)
+                           (agent-panel--poll-with
+                            buffer (list :ps t :under (agent-panel--ps-under text pid)))))))))))))))
+
+;; ====== EVENTS ======
+
+(defun agent-panel--on-event (event)
+  "Track agent-shell's EVENT in its session buffer."
+  (let ((data (map-elt event :data)))
+    (pcase (map-elt event :event)
+      ('tool-call-update
+       (let ((item (agent-panel-track-update (map-elt data :tool-call-id)
+                                             (map-elt data :tool-call)
+                                             (map-elt data :meta))))
+         (when (and agent-panel--changed (eq (agent-panel-item-owner item) 'poll))
+           (agent-panel--schedule-poll t))
+         ;; A new candidate needs the timer too: it may become a long call.
+         (when (or agent-panel--changed
+                   (and (null agent-panel--tick) (agent-panel-track-candidates-p)))
+           (agent-panel--changed))
+         (agent-panel-follow-notify item)))
+      ('turn-complete
+       (agent-panel-track-turn-complete)
+       (when agent-panel--changed (agent-panel--changed)))
+      ('input-submitted
+       (agent-panel-track-prompt)
+       (when agent-panel--changed (agent-panel--changed)))
+      ('clean-up (agent-panel--clean-up)))))
+
+(defun agent-panel--clean-up ()
+  "Drop this session's items, stop its timers and its live buffers."
+  (agent-panel--stop-tick)
+  (agent-panel--stop-poll)
+  (when (process-live-p agent-panel--ps) (delete-process agent-panel--ps))
+  (when (overlayp agent-panel--overlay) (delete-overlay agent-panel--overlay))
+  (agent-panel-follow-session-gone (current-buffer))
+  (setq agent-panel--items nil agent-panel--overlay nil))
+
+(defun agent-panel--install ()
+  "Follow this agent-shell session."
+  (unless agent-panel--token
+    (setq agent-panel--token
+          (agent-shell-subscribe-to :shell-buffer (current-buffer) :on-event #'agent-panel--on-event))
+    (setq-local mode-line-misc-info
+                (cons '(:eval (agent-panel--mode-line)) (default-value 'mode-line-misc-info)))
+    (add-hook 'kill-buffer-hook #'agent-panel--clean-up nil t)))
+
+(defun agent-panel--session ()
+  "The session of the current buffer: itself, or a live buffer's."
+  (cond ((derived-mode-p 'agent-shell-mode) (current-buffer))
+        ((bound-and-true-p agent-panel-follow--item)
+         (agent-panel-item-session agent-panel-follow--item))
+        (t (user-error "Not in an agent-shell session"))))
+
+;; ====== THE PANEL: A LIST, THEN AN ITEM ======
+
+;; One window beside the session.  Level 1 lists the session's items; RET
+;; opens one there (level 2, its live buffer).  `q' goes up a level: the
+;; item back to the list, the list closes the window, back at the agent.
+
+(defvar-local agent-panel-list--session nil "The session this list shows.")
+
+(defconst agent-panel-list-hint "RET open · s stop · a ask · / filter · q close"
+  "The keys shown at the right of the list's header line.")
+
+(defun agent-panel-list--header ()
+  "The list's header line: its session, and its keys."
+  (concat " " (propertize "Agent panel" 'face 'bold) " · "
+          (if (buffer-live-p agent-panel-list--session) (buffer-name agent-panel-list--session) "session gone")
+          (propertize " " 'display `(space :align-to (- right ,(string-width agent-panel-list-hint) 1)))
+          (propertize agent-panel-list-hint 'face 'shadow)))
+
+(defvar-keymap agent-panel-list-mode-map
+  :doc "Keys of the panel's list."
+  "RET" #'agent-panel-list-open
+  "n" #'next-line
+  "p" #'previous-line
+  "s" #'agent-panel-follow-stop-item
+  "a" #'agent-panel-follow-ask
+  "c" #'agent-panel-follow-copy-id
+  "o" #'agent-panel-follow-open-raw
+  "/" #'agent-panel-pick
+  "q" #'agent-panel-list-quit)
+
+(define-derived-mode agent-panel-list-mode special-mode "Agent-Panel-List"
+  "The panel's list of a session's subagents and shells.
+\\{agent-panel-list-mode-map}"
+  (setq-local header-line-format '(:eval (agent-panel-list--header)))
+  (setq-local truncate-lines t)
+  (when (fboundp 'evil-snipe-local-mode) (evil-snipe-local-mode -1))
+  (hl-line-mode 1))
+
+(with-eval-after-load 'evil
+  (when (fboundp 'evil-set-initial-state)
+    (evil-set-initial-state 'agent-panel-list-mode 'normal))
+  (when (fboundp 'evil-define-key*)
+    (evil-define-key* 'normal agent-panel-list-mode-map
+      (kbd "RET") #'agent-panel-list-open
+      "s" #'agent-panel-follow-stop-item
+      "a" #'agent-panel-follow-ask
+      "c" #'agent-panel-follow-copy-id
+      "o" #'agent-panel-follow-open-raw
+      "/" #'agent-panel-pick
+      "q" #'agent-panel-list-quit)))
+
+(defun agent-panel-list--buffer (session)
+  "SESSION's list buffer, made when it has none."
+  (or (seq-find (lambda (b) (eq (buffer-local-value 'agent-panel-list--session b) session))
+                (buffer-list))
+      (with-current-buffer (generate-new-buffer (format "*agent-panel: %s*" (buffer-name session)))
+        (agent-panel-list-mode)
+        (setq agent-panel-list--session session)
+        (current-buffer))))
+
+(defun agent-panel-list--render (&optional item)
+  "Draw the list again, the cursor on ITEM, else on the item it was on."
+  (let* ((item (or item (get-text-property (point) 'agent-panel-item)))
+         (items (and (buffer-live-p agent-panel-list--session)
+                     (agent-panel-items agent-panel-list--session)))
+         (inhibit-read-only t)
+         (column (current-column)))
+    (erase-buffer)
+    (if (not items)
+        (insert (propertize "  Nothing has run in this session yet.\n" 'face 'shadow))
+      ;; This prompt's items, oldest first; then the earlier ones, newest first.
+      (dolist (i (seq-remove #'agent-panel-item-earlier items))
+        (insert (propertize (concat (agent-panel--candidate i) "\n") 'agent-panel-item i)))
+      (when-let* ((earlier (reverse (seq-filter #'agent-panel-item-earlier items))))
+        (insert (propertize " ── earlier ──\n" 'face 'shadow))
+        (dolist (i earlier)
+          (insert (propertize (concat (agent-panel--candidate i) "\n")
+                              'agent-panel-item i 'face 'shadow)))))
+    (goto-char (point-min))
+    (when-let* ((match (and item (text-property-search-forward 'agent-panel-item item #'eq))))
+      (goto-char (prop-match-beginning match)))
+    (move-to-column column)
+    (dolist (window (get-buffer-window-list (current-buffer) nil t))
+      (set-window-point window (point)))))
+
+(defun agent-panel-list-refresh (session)
+  "Draw SESSION's list again, if it is shown."
+  (when-let* ((buffer (seq-find (lambda (b) (eq (buffer-local-value 'agent-panel-list--session b) session))
+                                (buffer-list)))
+              ((get-buffer-window buffer t)))
+    (with-current-buffer buffer (agent-panel-list--render))))
+
+(defun agent-panel-list-show (session &optional item)
+  "Show SESSION's list in the panel window, select it, the cursor on ITEM."
+  (let* ((buffer (agent-panel-list--buffer session))
+         (window (agent-panel-follow--display buffer session)))
+    (with-current-buffer buffer (agent-panel-list--render item))
+    (select-window window)))
+
+;;;###autoload
+(defun agent-panel-open ()
+  "Open the panel beside this session: the list of its subagents and shells."
+  (interactive)
+  (agent-panel-list-show (agent-panel--session)))
+
+(defun agent-panel-list-open ()
+  "Open the item at point in the panel: its live buffer."
+  (interactive)
+  (agent-panel-follow-open (agent-panel-follow--item-or-error)))
+
+(defun agent-panel-list-quit ()
+  "Close the panel and go back to the agent."
+  (interactive)
+  (let ((session agent-panel-list--session)
+        (window (selected-window)))
+    (when (and (window-live-p window) (not (one-window-p)))
+      (delete-window window))
+    (when (buffer-live-p session)
+      (agent-panel-follow--to-session session))))
+
+(defun agent-panel--candidate (item)
+  "ITEM as a line of the list and the picker."
+  (format " %s %-8s %-16s %-44s %7s  %s"
+          (agent-panel--mark item)
+          (agent-panel-item-kind item)
+          (truncate-string-to-width (agent-panel-item-label-or-kind item) 16)
+          (truncate-string-to-width (or (agent-panel-item-title item) "") 44 nil nil "…")
+          (agent-panel-duration (agent-panel-item-elapsed item))
+          (agent-panel-item-status item)))
+
+(declare-function consult--read "consult")
+
+(defun agent-panel-pick ()
+  "Filter the session's items by typing; moving previews one in the panel.
+RET opens it; quitting leaves the list as it was."
+  (interactive)
+  (let* ((session (agent-panel--session))
+         (items (reverse (agent-panel-items session)))
+         (table (mapcar (lambda (i) (cons (agent-panel--candidate i) i)) items))
+         (window (selected-window))
+         (shown (window-buffer window))
+         item)
+    (unless items (user-error "Nothing has run in this session yet"))
+    (unwind-protect
+        (let ((choice (if (require 'consult nil t)
+                          (consult--read table :prompt "Agent panel: " :sort nil :require-match t
+                                         :state (lambda (action cand)
+                                                  (when-let* (((eq action 'preview))
+                                                              (i (cdr (assoc cand table)))
+                                                              ((window-live-p window)))
+                                                    (set-window-buffer window (agent-panel-follow--buffer i t)))))
+                        (completing-read "Agent panel: " table nil t))))
+          (setq item (cdr (assoc choice table))))
+      ;; Quit or done: the window shows what it showed, then the choice.
+      (when (and (window-live-p window) (buffer-live-p shown))
+        (set-window-buffer window shown)))
+    (when item (agent-panel-follow-open item))))
+
+;; ====== SETUP ======
+
+(with-eval-after-load 'agent-shell
+  (define-key agent-shell-mode-map (kbd "C-c C-j") #'agent-panel-open)
+  (when (fboundp 'map!)
+    (eval '(map! :map agent-shell-mode-map :localleader :desc "Subagents and shells" "p" #'agent-panel-open) t))
+  (add-hook 'agent-shell-mode-hook #'agent-panel--install)
+  (dolist (buffer (buffer-list))
+    (with-current-buffer buffer
+      (when (derived-mode-p 'agent-shell-mode) (agent-panel--install)))))
+
+(provide 'agent-panel)
+;;; agent-panel.el ends here

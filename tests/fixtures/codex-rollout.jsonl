@@ -1,0 +1,9 @@
+{"type":"event_msg","payload":{"type":"task_started"}}
+{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"The parent's own words, before the fork: not shown."}]}}
+{"type":"event_msg","payload":{"type":"thread_settings_applied","thread_id":"child-1"}}
+{"type":"response_item","payload":{"type":"agent_message","author":"/root","content":[{"type":"input_text","text":"Task name: /root/count_el"}]}}
+{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Counting the test files."}]}}
+{"type":"response_item","payload":{"type":"custom_tool_call","call_id":"call_1","name":"exec","input":"find tests -name '*.el' | wc -l"}}
+{"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"call_1","output":[{"type":"input_text","text":"28"}]}}
+{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"There are 28."}]}}
+{"type":"event_msg","payload":{"type":"task_complete"}}

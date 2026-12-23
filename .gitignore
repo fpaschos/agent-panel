@@ -1,0 +1,3 @@
+.deps/
+*.elc
+test-results.xml
