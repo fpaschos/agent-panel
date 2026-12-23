@@ -20,7 +20,8 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 dir=/tmp/agent-panel-verify/$(date +%Y%m%d-%H%M%S)-$path
 mkdir -p "$dir"
 
-emacsclient --eval "(progn (add-to-list 'load-path \"$root\") (dolist (f (list \"agent-panel-track\" \"agent-panel-claude\" \"agent-panel-codex\" \"agent-panel-follow\" \"agent-panel\")) (load (expand-file-name f \"$root\") nil t)) (load \"$root/scripts/verify.el\" nil t) (agent-panel-verify-start '$path \"$dir\"))" >"$dir/start.txt" 2>&1 || {
+# The keymaps are defvars: a reload keeps the old ones unless they go first.
+emacsclient --eval "(progn (add-to-list 'load-path \"$root\") (makunbound 'agent-panel-follow-mode-map) (makunbound 'agent-panel-list-mode-map) (dolist (f (list \"agent-panel-track\" \"agent-panel-follow\" \"agent-panel-claude\" \"agent-panel-codex\" \"agent-panel\")) (load (expand-file-name f \"$root\") nil t)) (load \"$root/scripts/verify.el\" nil t) (agent-panel-verify-start '$path \"$dir\"))" >"$dir/start.txt" 2>&1 || {
   echo "verify.sh: emacsclient failed: $(cat "$dir/start.txt")" >&2; echo "$dir"; exit 1; }
 
 deadline=$((SECONDS + 420))
