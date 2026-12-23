@@ -40,10 +40,27 @@ The keys show at the right of each header line. `?` lists them all.
 
 ## Install
 
-Requires Emacs 29.1 and agent-shell 1.0.8. With the folder on the `load-path`, turn the mode on once agent-shell
-loads. Loading the package alone changes nothing.
+Requires Emacs 29.1 and agent-shell 1.0.8. Install it, then turn the mode on once agent-shell loads. Loading the
+package alone changes nothing.
 
 ```elisp
+;; Emacs 30: use-package with :vc
+(use-package agent-panel
+  :vc (:url "https://github.com/fpaschos/agent-panel")
+  :after agent-shell
+  :config (agent-panel-mode 1))
+
+;; Emacs 29: package-vc, once
+(package-vc-install "https://github.com/fpaschos/agent-panel")
+
+;; straight.el
+(straight-use-package '(agent-panel :host github :repo "fpaschos/agent-panel"))
+
+;; Doom: in packages.el, then turn it on in config.el
+(package! agent-panel :recipe (:host github :repo "fpaschos/agent-panel"))
+(after! agent-shell (agent-panel-mode 1))
+
+;; From a clone
 (add-to-list 'load-path "~/path/to/agent-panel")
 (autoload 'agent-panel-mode "agent-panel" nil t)
 (with-eval-after-load 'agent-shell (agent-panel-mode 1))

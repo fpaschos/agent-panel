@@ -5,9 +5,8 @@ showing its running subagents and background shells, and a panel beside it (`C-c
 then per item a read-only live buffer; `q` goes up a level. It only looks. This file is for agents working on this
 repository.
 
-A local repo, no remote yet. `~/.config/doom/.local/config.el` turns `agent-panel-mode` on and holds the personal
-setup (`SPC m p`, the tiling split, evil-snipe off): keep that out of the package. The tickets are hbr-45 and hbr-47 in the
-home's Beads (`/Users/fpaschos/Dev/Work/sapp/harbor-home`).
+A user's own setup (a leader key, a window manager's split, evil add-ons) goes in their config through the settings
+and hooks: keep it out of the package.
 
 ## Rules
 
@@ -46,7 +45,7 @@ home's Beads (`/Users/fpaschos/Dev/Work/sapp/harbor-home`).
 
 ## Checks
 
-`make deps` once (agent-shell, acp, shell-maker at the commits `~/.config/doom/packages.el` pins, and package-lint),
+`make deps` once (agent-shell, acp, shell-maker at the pinned commits, and package-lint),
 then `make compile` (warnings are errors), `make lint` (package-lint and checkdoc) and `make test` pass. Tests are black-box ERT scenarios that replay ACP traffic recorded from real
 sessions (`tests/fixtures/*.eld`) and fake files on disk; they run in `emacs -Q --batch`, never in the user's Emacs.
 

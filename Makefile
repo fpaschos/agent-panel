@@ -8,11 +8,11 @@ TEST_FILES = $(sort $(wildcard tests/*-tests.el))
 
 BATCH = $(EMACS) -Q --batch --eval '(setq load-prefer-newer t)' $(LOAD_PATH)
 
-# The commits ~/.config/doom/packages.el pins (agent-shell, acp, shell-maker).
+# The commits agent-panel is tested against (agent-shell, acp, shell-maker).
 AGENT_SHELL_SHA = 439f06176ce7429fd29405fa7766b8fddaeecce7
 ACP_SHA = d88257acea098a4777366a42c177a27f0b2ca103
 SHELL_MAKER_SHA = 6745635b4f5e62c3fe07a0f09b8dd4d92b79839d
-# package-lint, for `make lint` (the commit Doom's straight has).
+# package-lint, for `make lint`.
 PACKAGE_LINT_SHA = 1865be780a16098f972fef50a52b21ca6ee04df9
 
 .PHONY: all deps compile lint package-lint checkdoc test clean

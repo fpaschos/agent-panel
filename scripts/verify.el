@@ -19,10 +19,16 @@
 (defvar agent-panel-verify--runs nil "The runs going on, plists.")
 
 (defconst agent-panel-verify-prompts
-  '((claude . "This is a test of a tool that tracks subagents. Without asking, in one go: (1) a FOREGROUND Agent (subagent_type Explore) described \"count el files\" that counts the .el files at the top of ~/.config/emacs/.local/straight/repos/agent-shell; (2) a BACKGROUND Agent (general-purpose, run_in_background true) described \"summarise prompt queue\" that reads ~/.config/emacs/.local/straight/repos/agent-shell/agent-shell-prompt-queue.el and summarises it in 3 lines; (3) the Bash command `for i in $(seq 1 40); do echo tick $i; sleep 1; done` with run_in_background true. Then wait for both background tasks and report in two lines.")
-    (codex . "This is a test of a tool that tracks subagents. Without asking: (1) run the shell command `for i in $(seq 1 25); do echo tick $i; sleep 1; done`; (2) spawn one subagent that counts the .el files in ~/.config/emacs/.local/straight/repos/agent-shell/tests and reports; wait for it and report in one line.")
+  '((claude . "This is a test of a tool that tracks subagents. Without asking, in one go: (1) a FOREGROUND Agent (subagent_type Explore) described \"count el files\" that counts the .el files at the top of AGENT-SHELL; (2) a BACKGROUND Agent (general-purpose, run_in_background true) described \"summarise prompt queue\" that reads AGENT-SHELL/agent-shell-prompt-queue.el and summarises it in 3 lines; (3) the Bash command `for i in $(seq 1 40); do echo tick $i; sleep 1; done` with run_in_background true. Then wait for both background tasks and report in two lines.")
+    (codex . "This is a test of a tool that tracks subagents. Without asking: (1) run the shell command `for i in $(seq 1 25); do echo tick $i; sleep 1; done`; (2) spawn one subagent that counts the .el files in AGENT-SHELL and reports; wait for it and report in one line.")
     (stop . "This is a test of stopping background work. Without asking: (1) start a BACKGROUND Agent (general-purpose, run_in_background true) described \"slow sleeper\" whose only job is to run the Bash command `sleep 150` and then say done; (2) run the Bash command `for i in $(seq 1 200); do echo tick $i; sleep 1; done` with run_in_background true. Do not wait for them: end your turn once both have started."))
-  "The prompt each path sends.")
+  "The prompt each path sends; AGENT-SHELL stands for agent-shell's folder.")
+
+(defun agent-panel-verify--prompt (path)
+  "The prompt PATH sends, AGENT-SHELL replaced by agent-shell's folder."
+  (string-replace "AGENT-SHELL"
+                  (directory-file-name (file-name-directory (locate-library "agent-shell")))
+                  (alist-get path agent-panel-verify-prompts)))
 
 (defconst agent-panel-verify-timeout 300 "Seconds a run may take.")
 
@@ -137,7 +143,7 @@
          ((not (plist-get run :ready)) nil)
          ((not (plist-get run :sent))
           (plist-put run :sent t)
-          (agent-shell-insert :text (alist-get path agent-panel-verify-prompts)
+          (agent-shell-insert :text (agent-panel-verify--prompt path)
                               :submit t :no-focus t :shell-buffer (plist-get run :buffer)))
          (t
           (agent-panel-verify--sample run)

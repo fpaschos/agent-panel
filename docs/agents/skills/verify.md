@@ -8,7 +8,7 @@
    buffer shows its rollout, the command's its streamed output.
 3. **stop**: `s` (y/n answered yes) on a background Bash, then a background subagent, steers `Stop task <id>.` into the
    session; both end `■ stopped`.
-4. **panel and keys**: `C-c C-j` / `SPC m p` opens the list; `RET` opens an item, `]`/`[` move, `q` goes up a level,
+4. **panel and keys**: `C-c C-j` opens the list; `RET` opens an item, `]`/`[` move, `q` goes up a level,
    `?` lists the keys (the harness's `panel-drill` and `live-keys`). The `/` filter's typing and preview are checked
    live with the user: no script types into the user's minibuffer.
 
@@ -42,6 +42,6 @@ Evidence folder, printed last: `/tmp/agent-panel-verify/<time>-<path>/`:
 
 ## Limits
 
-A run takes 1 to 3 minutes and one throwaway agent turn (a few cents). The screenshot needs macOS screen-recording
+macOS only (`screencapture`). A run takes 1 to 3 minutes and one throwaway agent turn (a few cents). The screenshot needs macOS screen-recording
 permission for the terminal running it; without it, `screenshot` fails and the rest stands. The filter's typing and
 preview are not proven by the harness (path 4).
