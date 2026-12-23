@@ -169,7 +169,7 @@ a subagent ends on \"Complete subagent\"."
                    '(("for i in $(seq 1 25); do echo tick $i; sleep 1; done" shell done)
                      ("count_el" subagent done))))
     (let ((shell (agent-panel-tests-item "for i")))
-      (should (string-match-p "tick 1\n\\(.\\|\n\\)*tick 25" (agent-panel-item-output shell))))))
+      (should (string-match-p "tick 1\n\\(.\\|\n\\)*tick 25" (agent-panel-streamed shell))))))
 
 (ert-deftest agent-panel-history ()
   "The next prompt clears the strip of ended items; the panel's list keeps
@@ -212,6 +212,12 @@ an ended one for 10 s; nothing when nothing shows."
     (should (equal (substring-no-properties (agent-panel-strip (list a b c) 30 61))
                    "● 1 agent · 1 shell"))
     (should (string-prefix-p "✗ shell · lint" (substring-no-properties (agent-panel-strip (list f a b) 30 61))))
+    ;; Shown until seen, but with no time: no timer ticks for it alone.
+    (with-temp-buffer
+      (puthash "f" f (agent-panel--table))
+      (should-not (agent-panel--needs-tick-p))
+      (puthash "a" a (agent-panel--table))
+      (should (agent-panel--needs-tick-p)))
     (setf (agent-panel-item-seen f) t)
     (should-not (agent-panel-strip (list f c) 80 61))
     (should-not (agent-panel-strip nil 80 0))))
@@ -221,7 +227,7 @@ an ended one for 10 s; nothing when nothing shows."
 (defun agent-panel-tests-live (item)
   "ITEM's live buffer text, read to the end, its folded parts as shown."
   (with-current-buffer (agent-panel-follow--buffer item t)
-    (agent-panel-follow--stop)
+    (agent-panel-follow--tail-stop)
     (while (agent-panel-follow--read))
     (prog1 (agent-panel-tests-visible)
       (kill-buffer))))
@@ -249,7 +255,7 @@ calls shown, records it doesn't know skipped."
          (item (agent-panel-item--make :id "t" :kind 'shell :agent 'claude :status 'running :started 0 :source file)))
     (unwind-protect
         (with-current-buffer (agent-panel-follow--buffer item t)
-          (agent-panel-follow--stop)
+          (agent-panel-follow--tail-stop)
           (write-region "tick 1\ntick 2\n" nil file)
           (agent-panel-follow--read)
           (write-region "TICK 1\nTICK 2\nTICK 3\n" nil file)
@@ -281,6 +287,9 @@ item, `q' again closed, back at the session."
       (should (= (length (window-list)) 2))
       (should (derived-mode-p 'agent-panel-list-mode))
       (should (= (count-lines (point-min) (point-max)) 3))
+      ;; The list knows its session (`/' filters it) and lists its keys.
+      (should (eq (agent-panel--session) session))
+      (should (eq (key-binding "?") #'agent-panel-list-help))
       (forward-line 1)
       (agent-panel-list-open)
       (should (derived-mode-p 'agent-panel-follow-mode))

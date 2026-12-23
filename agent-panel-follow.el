@@ -16,12 +16,15 @@
 (require 'ansi-color)
 (require 'text-property-search)
 
+(require 'json)
+
 (declare-function agent-shell-prompt-steer "agent-shell-prompt-queue")
 (declare-function agent-shell-insert "agent-shell")
 (declare-function ffap-file-at-point "ffap")
-(require 'json)
+;; agent-panel.el, which requires this file:
 (declare-function agent-panel-item-label-or-kind "agent-panel")
 (declare-function agent-panel-list-show "agent-panel")
+(declare-function agent-panel--redraw "agent-panel")
 (declare-function +my/tiling-split "tiling")
 (defvar +my/focus-new-windows)
 
@@ -31,8 +34,12 @@
 (defvar-local agent-panel-follow--follow t "Non-nil while it follows new output.")
 (defvar-local agent-panel-follow--timer nil "The tailing timer.")
 (defvar-local agent-panel-follow--last-output nil "When output last came, a `float-time'.")
-(defvar-local agent-panel-follow--started nil "Non-nil once a Codex child's own records began.")
+(defvar-local agent-panel-follow--state nil
+  "The extras' own reading state, a plist; cleared when the source is read again.")
 (defvar-local agent-panel-follow--source nil "The file read.")
+(defvar-local agent-panel-follow--shown nil
+  "The newest streamed chunk shown: a cell of the item's chunk list.")
+(defvar-local agent-panel-follow--looked nil "When the source was last looked for, while not found.")
 (defvar-local agent-panel-follow--mark ""
   "The source's 64 bytes before the offset, as read: a rewrite changes them.")
 
@@ -80,8 +87,7 @@ TOOL-ID names it, so its result can be put under it later."
                  ;; Past the entry's line and a body already under it.
                  (forward-line 0)
                  (forward-line 1)
-                 (while (and (not (eobp)) (seq-some (lambda (o) (overlay-get o 'agent-panel-body))
-                                                    (overlays-at (point))))
+                 (while (and (not (eobp)) (agent-panel-follow--body-at (point)))
                    (forward-line 1))
                  (point)))))
     (agent-panel-follow--body (or pos (point-max)) text)))
@@ -99,89 +105,31 @@ TOOL-ID names it, so its result can be put under it later."
                     content "\n"))
         (t "")))
 
-(defun agent-panel-follow--summary (input)
-  "A tool's INPUT in one line."
+(defun agent-panel-follow--summary (input keys)
+  "A tool's INPUT in one line: the first of KEYS it has, else all of it."
   (let ((s (cond ((stringp input) input)
                  ((consp input)
-                  (or (seq-some (lambda (k) (let ((v (map-elt input k))) (and (stringp v) v)))
-                                '(command description file_path pattern path query url prompt cmd))
+                  (or (seq-some (lambda (k) (let ((v (map-elt input k))) (and (stringp v) v))) keys)
                       (json-encode input)))
                  (t ""))))
     (truncate-string-to-width (replace-regexp-in-string "[ \t\n]+" " " s) 160 nil nil "…")))
 
-(defun agent-panel-follow--claude-record (record)
-  "Show a line of a Claude subagent's transcript, RECORD."
-  (let ((content (map-nested-elt record '(message content))))
-    (pcase (map-elt record 'type)
-      ("user"
-       (if (stringp content)
-           (if (= (buffer-size) 0)
-               (agent-panel-follow--entry "prompt" content)
-             (unless (string-prefix-p "<" content)
-               (agent-panel-follow--insert (concat content "\n"))))
-         (dolist (part content)
-           (pcase (map-elt part 'type)
-             ("tool_result"
-              (agent-panel-follow--result (map-elt part 'tool_use_id)
-                                          (agent-panel-follow--text (map-elt part 'content))))
-             ("text"
-              (let ((text (map-elt part 'text)))
-                (cond ((string-prefix-p "<" text))
-                      ((= (buffer-size) 0) (agent-panel-follow--entry "prompt" text))
-                      (t (agent-panel-follow--insert (concat text "\n"))))))))))
-      ("assistant"
-       (dolist (part (if (listp content) content))
-         (pcase (map-elt part 'type)
-           ("text" (agent-panel-follow--insert (concat (string-trim (map-elt part 'text)) "\n\n")))
-           ("tool_use"
-            (agent-panel-follow--entry
-             (concat (map-elt part 'name) "  " (agent-panel-follow--summary (map-elt part 'input)))
-             nil (map-elt part 'id)))))))))
-
-(defun agent-panel-follow--codex-record (record thread)
-  "Show a line of a Codex rollout, RECORD, once THREAD's own work began."
-  (let ((payload (map-elt record 'payload)))
-    (if (not agent-panel-follow--started)
-        (when (and (equal (map-elt payload 'type) "thread_settings_applied")
-                   (equal (map-elt payload 'thread_id) thread))
-          (setq agent-panel-follow--started t))
-      (pcase (map-elt payload 'type)
-        ("agent_message"
-         (agent-panel-follow--entry "prompt" (agent-panel-follow--text (map-elt payload 'content))))
-        ("message"
-         (when (equal (map-elt payload 'role) "assistant")
-           (agent-panel-follow--insert
-            (concat (string-trim (agent-panel-follow--text (map-elt payload 'content))) "\n\n"))))
-        ((or "custom_tool_call" "function_call")
-         (agent-panel-follow--entry
-          (concat (map-elt payload 'name) "  "
-                  (agent-panel-follow--summary (or (map-elt payload 'input) (map-elt payload 'arguments))))
-          nil (map-elt payload 'call_id)))
-        ((or "custom_tool_call_output" "function_call_output")
-         (let ((out (map-elt payload 'output)))
-           (agent-panel-follow--result (map-elt payload 'call_id)
-                                       (if (stringp out) out (agent-panel-follow--text out)))))
-        ("task_complete"
-         (agent-panel-follow--insert "— task complete —\n" '(face shadow)))))))
-
 (defun agent-panel-follow--line (line)
-  "Show LINE of the source, by the item's kind; skip what can't be read."
+  "Show LINE of the source; skip what can't be read.
+A subagent's line is a JSON record its agent's extras show (`:record');
+any other is output."
   (let ((item agent-panel-follow--item))
     (condition-case nil
         (if (eq (agent-panel-item-kind item) 'subagent)
             (when-let* ((record (agent-panel--read-json-line line)))
-              (if (eq (agent-panel-item-agent item) 'codex)
-                  (agent-panel-follow--codex-record record (agent-panel-item-task-id item))
-                (agent-panel-follow--claude-record record)))
+              (agent-panel--extras-call :record item record))
           (agent-panel-follow--insert (concat (ansi-color-apply line) "\n")))
       (error nil))))
 
 (defun agent-panel-follow--find-source (item)
   "ITEM's source: its own, else the one its extras find late."
   (or (agent-panel-item-source item)
-      (when-let* ((file (seq-some (lambda (extras)
-                                    (when-let* ((fn (plist-get extras :source))) (funcall fn item)))
-                                  agent-panel-extras)))
+      (when-let* ((file (agent-panel--extras-call :source item)))
         (setf (agent-panel-item-source item) file))))
 
 (defun agent-panel-follow--bytes (file beg end)
@@ -202,16 +150,21 @@ TOOL-ID names it, so its result can be put under it later."
   (setq agent-panel-follow--offset 0
         agent-panel-follow--partial ""
         agent-panel-follow--mark ""
-        agent-panel-follow--started nil))
+        agent-panel-follow--state nil
+        agent-panel-follow--shown nil))
 
 (defun agent-panel-follow--read ()
   "Read what the source got since the last time.  Non-nil if anything came."
   (let* ((item agent-panel-follow--item)
          (file (or agent-panel-follow--source
-                   (setq agent-panel-follow--source (agent-panel-follow--find-source item)))))
+                   ;; Finding it globs the agent's folders: every 5 s, not each tick.
+                   (when (or (null agent-panel-follow--looked)
+                             (>= (- (agent-panel--now) agent-panel-follow--looked) 5))
+                     (setq agent-panel-follow--looked (agent-panel--now))
+                     (setq agent-panel-follow--source (agent-panel-follow--find-source item))))))
     (cond
      ((and file (file-readable-p file))
-      (let ((size (or (file-attribute-size (file-attributes (file-truename file))) 0)))
+      (let ((size (or (agent-panel--file-size file) 0)))
         ;; Rewritten under us (Claude rewrites a transcript as it runs):
         ;; what we read is no longer there, so read it all again.
         (unless (equal (agent-panel-follow--bytes file (- agent-panel-follow--offset 64)
@@ -230,14 +183,12 @@ TOOL-ID names it, so its result can be put under it later."
               (agent-panel-follow--line (decode-coding-string line 'utf-8)))
             t))))
      ((and (null file) (memq (agent-panel-item-kind item) '(shell long)))
-      ;; Output ACP streamed (Codex): what came since the last time.
-      (let ((output (agent-panel-item-output item)))
-        (when (> (length output) agent-panel-follow--offset)
-          (let ((inhibit-read-only t))
-            (save-excursion
-              (goto-char (point-max))
-              (insert (ansi-color-apply (substring output agent-panel-follow--offset)))))
-          (setq agent-panel-follow--offset (length output))
+      ;; Output ACP streamed (Codex): the chunks after the last one shown.
+      (let ((head (agent-panel-item-output item)))
+        (unless (eq head agent-panel-follow--shown)
+          (agent-panel-follow--insert
+           (ansi-color-apply (agent-panel-streamed item agent-panel-follow--shown)))
+          (setq agent-panel-follow--shown head)
           t))))))
 
 (defun agent-panel-follow--tick (buffer)
@@ -252,14 +203,13 @@ TOOL-ID names it, so its result can be put under it later."
               (set-window-point window (point-max)))))
         (force-mode-line-update)
         (when (and (not came) (not (eq (agent-panel-item-status agent-panel-follow--item) 'running)))
-          (agent-panel-follow--stop))))))
+          (agent-panel-follow--tail-stop))))))
 
-(defun agent-panel-follow--stop ()
+(defun agent-panel-follow--tail-stop ()
   "Stop tailing."
-  (when (timerp agent-panel-follow--timer) (cancel-timer agent-panel-follow--timer))
-  (setq agent-panel-follow--timer nil))
+  (setq agent-panel-follow--timer (agent-panel--cancel agent-panel-follow--timer)))
 
-(defun agent-panel-follow--start ()
+(defun agent-panel-follow--tail-start ()
   "Tail the source each second."
   (unless (timerp agent-panel-follow--timer)
     (setq agent-panel-follow--timer (run-at-time 0 1 #'agent-panel-follow--tick (current-buffer)))))
@@ -306,6 +256,17 @@ j    its row in the chat      q          back to the list"
 
 ;; ====== THE MODE ======
 
+(declare-function evil-set-initial-state "evil-core")
+(declare-function evil-define-key* "evil-core")
+
+(defun agent-panel-follow-evil-keys (mode map)
+  "Under evil, MODE starts in normal state with MAP's keys there too.
+One list of keys: evil's normal state would shadow the plain ones."
+  (with-eval-after-load 'evil
+    (evil-set-initial-state mode 'normal)
+    (map-keymap (lambda (key command) (evil-define-key* 'normal map (vector key) command))
+                map)))
+
 (defvar-keymap agent-panel-follow-mode-map
   :doc "Keys of a live buffer."
   "n" #'agent-panel-follow-next-entry
@@ -333,28 +294,9 @@ j    its row in the chat      q          back to the list"
   ;; evil-snipe's minor-mode map would take `s' before ours: off here.
   (when (fboundp 'evil-snipe-local-mode) (evil-snipe-local-mode -1))
   (add-hook 'post-command-hook #'agent-panel-follow--moved nil t)
-  (add-hook 'kill-buffer-hook #'agent-panel-follow--stop nil t))
+  (add-hook 'kill-buffer-hook #'agent-panel-follow--tail-stop nil t))
 
-(with-eval-after-load 'evil
-  (when (fboundp 'evil-set-initial-state)
-    (evil-set-initial-state 'agent-panel-follow-mode 'normal))
-  (when (fboundp 'evil-define-key*)
-    (evil-define-key* 'normal agent-panel-follow-mode-map
-      "n" #'agent-panel-follow-next-entry
-      "p" #'agent-panel-follow-previous-entry
-      (kbd "TAB") #'agent-panel-follow-toggle
-      (kbd "<backtab>") #'agent-panel-follow-toggle-all
-      "]" #'agent-panel-follow-next-item
-      "[" #'agent-panel-follow-previous-item
-      (kbd "RET") #'agent-panel-follow-open-path
-      "F" #'agent-panel-follow-toggle-follow
-      "s" #'agent-panel-follow-stop-item
-      "a" #'agent-panel-follow-ask
-      "c" #'agent-panel-follow-copy-id
-      "o" #'agent-panel-follow-open-raw
-      "j" #'agent-panel-follow-jump
-      "q" #'agent-panel-follow-quit
-  "?" #'agent-panel-follow-help)))
+(agent-panel-follow-evil-keys 'agent-panel-follow-mode agent-panel-follow-mode-map)
 
 (defun agent-panel-follow--moved ()
   "Moving up stops following; reaching the end follows again."
@@ -364,8 +306,7 @@ j    its row in the chat      q          back to the list"
 
 (defun agent-panel-follow--buffer (item &optional create)
   "ITEM's live buffer; made with CREATE when it has none."
-  (or (seq-find (lambda (b) (eq (buffer-local-value 'agent-panel-follow--item b) item))
-                (buffer-list))
+  (or (agent-panel--buffer-where 'agent-panel-follow--item item)
       (when create
         (with-current-buffer (generate-new-buffer
                               (format "*agent-panel: %s · %s*"
@@ -373,7 +314,7 @@ j    its row in the chat      q          back to the list"
                                       (truncate-string-to-width (or (agent-panel-item-title item) "") 40)))
           (agent-panel-follow-mode)
           (setq agent-panel-follow--item item)
-          (agent-panel-follow--start)
+          (agent-panel-follow--tail-start)
           (current-buffer)))))
 
 (defun agent-panel-follow--display (buffer session)
@@ -384,52 +325,50 @@ j    its row in the chat      q          back to the list"
                           (eq (window-frame agent-panel-follow--window) (window-frame from))
                           (not (eq agent-panel-follow--window from)))
                      agent-panel-follow--window
-                   (progn
-                    (with-selected-window from
-                      (or (and (fboundp '+my/tiling-split)
-                               (let ((+my/focus-new-windows nil))
-                                 (ignore-errors (+my/tiling-split))))
-                          (split-window-right)))))))
+                   (with-selected-window from
+                     ;; The user's tiling split keeps tabs and clicks right;
+                     ;; a plain split when it is missing or fails.
+                     (or (and (fboundp '+my/tiling-split)
+                              (let ((+my/focus-new-windows nil))
+                                (condition-case nil (+my/tiling-split) (error nil))))
+                         (split-window-right))))))
     (set-window-buffer window buffer)
     (set-window-dedicated-p window nil)
     (setq agent-panel-follow--window window)))
 
-(defun agent-panel-follow-show (item)
-  "Show ITEM's live buffer beside its session, not selecting it."
-  (let ((buffer (agent-panel-follow--buffer item t)))
-    (agent-panel-follow--display buffer (agent-panel-item-session item))
-    buffer))
-
 (defun agent-panel-follow-open (item)
-  "Show ITEM's live buffer and select it; a failed one leaves the strip."
-  (let ((window (agent-panel-follow--display (agent-panel-follow-show item)
-                                             (agent-panel-item-session item))))
+  "Show ITEM's live buffer in the panel and select it.
+Opened, a failed item leaves the strip."
+  (let* ((session (agent-panel-item-session item))
+         (window (agent-panel-follow--display (agent-panel-follow--buffer item t) session)))
     (unless (agent-panel-item-seen item)
       (setf (agent-panel-item-seen item) t)
-      (when (buffer-live-p (agent-panel-item-session item))
-        (with-current-buffer (agent-panel-item-session item)
-          (setq agent-panel--changed t))))
+      (when (buffer-live-p session)
+        (with-current-buffer session (agent-panel--redraw))))
     (select-window window)))
 
 (defun agent-panel-follow-notify (item)
   "ITEM was updated: its live buffer tails again if it stopped."
   (when-let* ((buffer (agent-panel-follow--buffer item)))
-    (with-current-buffer buffer (agent-panel-follow--start))))
+    (with-current-buffer buffer (agent-panel-follow--tail-start))))
+
+(defun agent-panel-follow--of-session-p (buffer session)
+  "Non-nil when BUFFER is a live buffer of SESSION's."
+  (when-let* ((item (buffer-local-value 'agent-panel-follow--item buffer)))
+    (eq (agent-panel-item-session item) session)))
 
 (defun agent-panel-follow-refresh-headers (session)
-  "Redraw the header lines of SESSION's live buffers."
+  "Redraw the header lines of SESSION's live buffers shown."
   (dolist (window (window-list-1 nil 'nomini t))
     (let ((buffer (window-buffer window)))
-      (when-let* ((item (buffer-local-value 'agent-panel-follow--item buffer))
-                  ((eq (agent-panel-item-session item) session)))
+      (when (agent-panel-follow--of-session-p buffer session)
         (with-current-buffer buffer (force-mode-line-update))))))
 
 (defun agent-panel-follow-session-gone (session)
   "SESSION ended: its live buffers stop tailing, and keep their content."
   (dolist (buffer (buffer-list))
-    (when-let* ((item (buffer-local-value 'agent-panel-follow--item buffer))
-                ((eq (agent-panel-item-session item) session)))
-      (with-current-buffer buffer (agent-panel-follow--stop)))))
+    (when (agent-panel-follow--of-session-p buffer session)
+      (with-current-buffer buffer (agent-panel-follow--tail-stop)))))
 
 ;; ====== COMMANDS ======
 
@@ -439,32 +378,36 @@ j    its row in the chat      q          back to the list"
       (get-text-property (point) 'agent-panel-item)
       (user-error "No item here")))
 
+(defun agent-panel-follow--to-entry (n forward)
+  "Go to the Nth entry after point, or before it unless FORWARD."
+  (dotimes (_ (or n 1))
+    (when-let* ((m (save-excursion
+                     (if forward
+                         (progn (end-of-line) (text-property-search-forward 'agent-panel-entry t t))
+                       (beginning-of-line)
+                       (text-property-search-backward 'agent-panel-entry t t)))))
+      (goto-char (prop-match-beginning m)))))
+
 (defun agent-panel-follow-next-entry (&optional n)
   "Go to the next entry (a tool call, the prompt); N times."
   (interactive "p")
-  (dotimes (_ (or n 1))
-    (let ((pos (save-excursion
-                 (end-of-line)
-                 (when-let* ((m (text-property-search-forward 'agent-panel-entry t t)))
-                   (prop-match-beginning m)))))
-      (when pos (goto-char pos)))))
+  (agent-panel-follow--to-entry n t))
 
 (defun agent-panel-follow-previous-entry (&optional n)
   "Go to the previous entry; N times."
   (interactive "p")
-  (dotimes (_ (or n 1))
-    (let ((pos (save-excursion
-                 (beginning-of-line)
-                 (when-let* ((m (text-property-search-backward 'agent-panel-entry t t)))
-                   (prop-match-beginning m)))))
-      (when pos (goto-char pos)))))
+  (agent-panel-follow--to-entry n nil))
+
+(defun agent-panel-follow--body-at (pos)
+  "The folded body overlay at POS, or nil."
+  (seq-find (lambda (o) (overlay-get o 'agent-panel-body)) (overlays-at pos)))
 
 (defun agent-panel-follow--body-after (pos)
   "The folded body under the entry at POS, or nil."
   (save-excursion
     (goto-char pos)
     (forward-line 1)
-    (seq-find (lambda (o) (overlay-get o 'agent-panel-body)) (overlays-at (point)))))
+    (agent-panel-follow--body-at (point))))
 
 (defun agent-panel-follow-toggle ()
   "Open or fold the output of the entry at point."
@@ -519,33 +462,36 @@ j    its row in the chat      q          back to the list"
   "The id a Stop or a question names for ITEM."
   (or (agent-panel-item-task-id item) (agent-panel-item-id item)))
 
+(defun agent-panel-follow--session (item)
+  "ITEM's session buffer; an error when it is gone."
+  (let ((session (agent-panel-item-session item)))
+    (unless (buffer-live-p session) (user-error "Its session is gone"))
+    session))
+
 (defun agent-panel-follow-stop-item ()
   "Ask the session's agent to stop this item, after a y/n.
 Steered into the session (an idle one gets it as a prompt).  Best effort:
 an agent that can't stop it leaves it running."
   (interactive)
   (let* ((item (agent-panel-follow--item-or-error))
-         (id (agent-panel-follow--id item))
-         (session (agent-panel-item-session item)))
+         (id (agent-panel-follow--id item)))
     (unless (eq (agent-panel-item-status item) 'running)
       (user-error "It is not running"))
-    (unless (buffer-live-p session) (user-error "Its session is gone"))
-    (when (y-or-n-p (format "Ask the agent to stop %s (%s)? " (agent-panel-item-title item) id))
-      (require 'agent-shell-prompt-queue)
-      (with-current-buffer session
-        (agent-shell-prompt-steer (format "Stop task %s." id)))
-      (setf (agent-panel-item-stop-asked item) t)
-      (message "Asked the agent to stop %s" id))))
+    (let ((session (agent-panel-follow--session item)))
+      (when (y-or-n-p (format "Ask the agent to stop %s (%s)? " (agent-panel-item-title item) id))
+        (require 'agent-shell-prompt-queue)
+        (with-current-buffer session
+          (agent-shell-prompt-steer (format "Stop task %s." id)))
+        (setf (agent-panel-item-stop-asked item) t)
+        (message "Asked the agent to stop %s" id)))))
 
 (defun agent-panel-follow-ask ()
   "Start a question about this item in the session's input; send nothing."
   (interactive)
-  (let* ((item (agent-panel-follow--item-or-error))
-         (session (agent-panel-item-session item)))
-    (unless (buffer-live-p session) (user-error "Its session is gone"))
+  (let ((item (agent-panel-follow--item-or-error)))
     (agent-shell-insert :text (format "About %s (id %s): " (agent-panel-item-title item)
                                       (agent-panel-follow--id item))
-                        :shell-buffer session)))
+                        :shell-buffer (agent-panel-follow--session item))))
 
 (defun agent-panel-follow-copy-id ()
   "Copy this item's id."
@@ -562,24 +508,30 @@ an agent that can't stop it leaves it running."
       (find-file-other-window file)
     (user-error "It reads no file")))
 
+(defun agent-panel-follow--row (session id)
+  "Where tool call ID's row starts in SESSION's chat, or nil.
+The second private read, guarded: agent-shell's `agent-shell-ui-state'
+text property, whose `:qualified-id' holds the tool-call id."
+  (with-current-buffer session
+    (save-excursion
+      (goto-char (point-min))
+      (condition-case nil
+          (when-let* ((m (text-property-search-forward
+                          'agent-shell-ui-state id
+                          (lambda (id state)
+                            (and (consp state)
+                                 (string-search id (format "%s" (map-elt state :qualified-id))))))))
+            (prop-match-beginning m))
+        (error nil)))))
+
 (defun agent-panel-follow-jump ()
   "Go to this item's row in the session's chat."
   (interactive)
   (let* ((item (agent-panel-follow--item-or-error))
-         (session (agent-panel-item-session item))
-         (id (agent-panel-item-id item)))
-    (unless (buffer-live-p session) (user-error "Its session is gone"))
-    (let ((pos (with-current-buffer session
-                 (save-excursion
-                   (goto-char (point-min))
-                   (when-let* ((m (text-property-search-forward
-                                   'agent-shell-ui-state id
-                                   (lambda (id state)
-                                     (and (consp state)
-                                          (string-search id (format "%s" (map-elt state :qualified-id))))))))
-                     (prop-match-beginning m))))))
-      (agent-panel-follow--to-session session)
-      (if pos (goto-char pos) (message "Its row is not in the chat")))))
+         (session (agent-panel-follow--session item))
+         (pos (agent-panel-follow--row session (agent-panel-item-id item))))
+    (agent-panel-follow--to-session session)
+    (if pos (goto-char pos) (message "Its row is not in the chat"))))
 
 (defun agent-panel-follow--to-session (session)
   "Select SESSION's window, or show SESSION here."

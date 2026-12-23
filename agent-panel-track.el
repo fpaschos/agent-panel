@@ -29,8 +29,7 @@
   (owner 'acp)    ; who tells its end: acp, poll or event
   task-id         ; the id a Stop names (agent id, shell id, thread id)
   command         ; a shell's command line
-  (output "")     ; streamed output, for a shell with no file
-  (acp-status "pending")
+  output          ; streamed output chunks, newest first, for a shell with no file
   raw-kind        ; the ACP kind
   tool            ; the agent's own tool name (Claude's toolName)
   label           ; what it is, shown before its title (Explore, shell)
@@ -41,14 +40,19 @@
   seen)           ; non-nil once its live buffer was opened
 
 (defvar agent-panel-extras nil
-  "The agent extras, each a plist of functions, tried in order.
+  "Each agent's extras: an alist of AGENT (a symbol) to a plist of functions.
+:update (ITEM TOOL-CALL META) runs for every agent, on every update of
+  a known ITEM: it sets ITEM's `agent' when the update is its agent's,
+  may set other fields, and may return a list of (TASK-ID . STATUS):
+  this call ends its agent's items of that task, and is no item itself.
+The others run for ITEM's own agent only:
 :classify (ITEM TOOL-CALL META): a kind (subagent or shell) or nil,
   called while ITEM is a candidate; it may set ITEM's fields.
-:update (ITEM TOOL-CALL META): on every update of a known ITEM; it may
-  set fields, and return a list of (ID . STATUS) for other items it ends.
 :poll (ITEM CONTEXT): ITEM's new status, or nil, for an item it owns;
   or (STATUS . TIME), TIME its end.
-:source (ITEM): the file ITEM's live view reads, found late, or nil.")
+:source (ITEM): the file ITEM's live view reads, found late, or nil.
+:record (ITEM RECORD): show RECORD, a parsed line of ITEM's source, in
+  its live buffer (current).")
 
 (defconst agent-panel-long-after 10
   "Seconds a tool call runs before it gets an item as a long call.")
@@ -66,22 +70,37 @@
   "The time now, a `float-time'."
   (float-time))
 
+(defun agent-panel--cancel (timer)
+  "Cancel TIMER, if one; nil, to store back."
+  (when (timerp timer) (cancel-timer timer))
+  nil)
+
+(defun agent-panel--buffer-where (var value)
+  "The live buffer whose local VAR is VALUE, or nil."
+  (seq-find (lambda (b) (eq (buffer-local-value var b) value)) (buffer-list)))
+
 (defun agent-panel--table ()
   "This session's table, made on first use."
   (or agent-panel--items
       (setq agent-panel--items (make-hash-table :test #'equal))))
 
+(defun agent-panel--shown-p (item)
+  "Non-nil when ITEM is shown: a subagent, a shell or a long call."
+  (memq (agent-panel-item-kind item) '(subagent shell long)))
+
+(defun agent-panel--candidate-p (item)
+  "Non-nil while ITEM is an unclassified call still running: it may yet be shown."
+  (and (null (agent-panel-item-kind item))
+       (eq (agent-panel-item-status item) 'running)))
+
 (defun agent-panel-items (&optional buffer all)
   "BUFFER's items (default the current one), oldest first.
 With ALL, candidates and ignored entries too."
   (with-current-buffer (or buffer (current-buffer))
-    (let (items)
-      (when agent-panel--items
-        (maphash (lambda (_ item)
-                   (when (or all (memq (agent-panel-item-kind item) '(subagent shell long)))
-                     (push item items)))
-                 agent-panel--items))
-      (sort items (lambda (a b) (< (agent-panel-item-started a) (agent-panel-item-started b)))))))
+    (when agent-panel--items
+      (sort (seq-filter (lambda (item) (or all (agent-panel--shown-p item)))
+                        (hash-table-values agent-panel--items))
+            (lambda (a b) (< (agent-panel-item-started a) (agent-panel-item-started b)))))))
 
 (defun agent-panel--acp-status (status)
   "The item status for ACP STATUS."
@@ -91,10 +110,11 @@ With ALL, candidates and ignored entries too."
     (_ 'running)))
 
 (defun agent-panel--set-status (item status &optional when)
-  "Set ITEM's STATUS, noting its end (WHEN, else now); non-nil if it changed."
+  "Set ITEM's STATUS, noting its end (WHEN, else now); non-nil if it changed.
+Done after a Stop was asked is stopped."
+  (when (and (eq status 'done) (agent-panel-item-stop-asked item))
+    (setq status 'stopped))
   (unless (eq (agent-panel-item-status item) status)
-    (when (and (eq status 'done) (agent-panel-item-stop-asked item))
-      (setq status 'stopped))
     (setf (agent-panel-item-status item) status)
     (setf (agent-panel-item-ended item)
           (unless (eq status 'running) (or when (agent-panel--now))))
@@ -105,11 +125,21 @@ With ALL, candidates and ignored entries too."
   (let ((title (or (map-elt tool-call :description) (map-elt tool-call :title) "")))
     (string-trim (car (split-string title "\n")))))
 
-(defun agent-panel--extras-call (key &rest args)
-  "The first non-nil value of the extras' KEY function on ARGS."
-  (seq-some (lambda (extras)
-              (when-let* ((fn (plist-get extras key))) (apply fn args)))
-            agent-panel-extras))
+(defun agent-panel--extras-call (key item &rest args)
+  "Call KEY of ITEM's agent's extras on ITEM and ARGS; nil when it has none."
+  (when-let* ((fn (plist-get (alist-get (agent-panel-item-agent item) agent-panel-extras) key)))
+    (apply fn item args)))
+
+(defun agent-panel--end-tasks (item ends)
+  "ENDS, a list of (TASK-ID . STATUS) ITEM's call tells: end those tasks.
+They are ITEM's agent's other items with that task id; ITEM is no item."
+  (setf (agent-panel-item-kind item) 'ignored)
+  (dolist (other (agent-panel-items))
+    (dolist (end ends)
+      (when (and (not (eq other item))
+                 (eq (agent-panel-item-agent other) (agent-panel-item-agent item))
+                 (equal (agent-panel-item-task-id other) (car end)))
+        (agent-panel--set-status other (cdr end))))))
 
 (defun agent-panel-track-update (id tool-call meta)
   "Track the update of tool call ID: TOOL-CALL and its META.
@@ -121,21 +151,20 @@ In the session buffer.  Return the item."
                                 :started (agent-panel--now) :status 'running)
                             table)))
          (status (map-elt tool-call :status)))
-    (when status (setf (agent-panel-item-acp-status item) status))
     (when-let* ((kind (map-elt tool-call :kind))) (setf (agent-panel-item-raw-kind item) kind))
     (setf (agent-panel-item-permission item) (map-elt tool-call :permission-request-id))
     (unless (eq (agent-panel-item-kind item) 'ignored)
       (let ((title (agent-panel--title tool-call)))
         (unless (string-empty-p title)
           (setf (agent-panel-item-title item) title)))
-      ;; Other items this update ends (Codex's "Complete subagent").
-      (dolist (end (seq-mapcat (lambda (extras)
-                                 (when-let* ((fn (plist-get extras :update)))
-                                   (funcall fn item tool-call meta)))
-                               agent-panel-extras))
-        (when-let* ((other (gethash (car end) table)))
-          (agent-panel--set-status other (cdr end))))
+      ;; Tasks this call ends (Codex's "Complete subagent", Claude's TaskStop).
+      (when-let* ((ends (seq-mapcat (lambda (entry)
+                                      (when-let* ((fn (plist-get (cdr entry) :update)))
+                                        (funcall fn item tool-call meta)))
+                                    agent-panel-extras)))
+        (agent-panel--end-tasks item ends))
       (cond
+       ((eq (agent-panel-item-kind item) 'ignored))
        ((agent-panel-item-parent item) (setf (agent-panel-item-kind item) 'ignored))
        ((member (agent-panel-item-raw-kind item) agent-panel-never-kinds)
         (setf (agent-panel-item-kind item) 'ignored))
@@ -152,23 +181,19 @@ In the session buffer.  Return the item."
 
 (defun agent-panel-track-promote ()
   "Make items of the candidates running for `agent-panel-long-after' seconds.
-A command becomes a shell, any other call a long one.  Non-nil if any."
-  (let ((now (agent-panel--now)) promoted)
+A command becomes a shell, any other call a long one."
+  (let ((now (agent-panel--now)))
     (dolist (item (agent-panel-items nil t))
-      (when (and (null (agent-panel-item-kind item))
-                 (eq (agent-panel-item-status item) 'running)
+      (when (and (agent-panel--candidate-p item)
                  (not (agent-panel-item-permission item))
                  (>= (- now (agent-panel-item-started item)) agent-panel-long-after))
         (setf (agent-panel-item-kind item)
               (if (equal (agent-panel-item-raw-kind item) "execute") 'shell 'long))
-        (setq promoted t agent-panel--changed t)))
-    promoted))
+        (setq agent-panel--changed t)))))
 
 (defun agent-panel-track-candidates-p ()
   "Non-nil while a candidate runs: it may yet become a long call."
-  (seq-some (lambda (item) (and (null (agent-panel-item-kind item))
-                                (eq (agent-panel-item-status item) 'running)))
-            (agent-panel-items nil t)))
+  (seq-some #'agent-panel--candidate-p (agent-panel-items nil t)))
 
 (defun agent-panel-track-turn-complete ()
   "The turn ended: what only ACP could end is done."
@@ -181,24 +206,22 @@ A command becomes a shell, any other call a long one.  Non-nil if any."
   "How many items a session keeps, the oldest earlier ones dropped first.")
 
 (defun agent-panel-track-prompt ()
-  "A new prompt: the ended items become earlier ones, off the strip, kept
-in the list; past `agent-panel-history' items, the oldest earlier ones go."
+  "Make the ended items earlier ones on a new prompt.
+They leave the strip and stay in the list; ended calls that are no
+items go; past `agent-panel-history' items, the oldest earlier ones go."
   (when agent-panel--items
-    (maphash (lambda (_ item)
-               (unless (or (eq (agent-panel-item-status item) 'running)
-                           (agent-panel-item-earlier item))
-                 (setf (agent-panel-item-earlier item) t)
-                 (setq agent-panel--changed t)))
-             agent-panel--items)
-    ;; Candidates and ignored calls that ended are no use any more.
     (maphash (lambda (id item)
-               (unless (or (memq (agent-panel-item-kind item) '(subagent shell long))
-                           (eq (agent-panel-item-status item) 'running))
-                 (remhash id agent-panel--items)))
+               (cond ((eq (agent-panel-item-status item) 'running))
+                     ((not (agent-panel--shown-p item)) (remhash id agent-panel--items))
+                     ((not (agent-panel-item-earlier item))
+                      (setf (agent-panel-item-earlier item) t)
+                      (setq agent-panel--changed t))))
              agent-panel--items)
-    (let ((earlier (seq-filter #'agent-panel-item-earlier (agent-panel-items))))
-      (dolist (item (seq-take earlier (max 0 (- (length (agent-panel-items)) agent-panel-history))))
-        (remhash (agent-panel-item-id item) agent-panel--items)))))
+    (let* ((items (agent-panel-items))
+           (extra (- (length items) agent-panel-history)))
+      (when (> extra 0)
+        (dolist (item (seq-take (seq-filter #'agent-panel-item-earlier items) extra))
+          (remhash (agent-panel-item-id item) agent-panel--items))))))
 
 (defun agent-panel-track-waiting ()
   "The running items whose end a poll tells."
@@ -219,6 +242,15 @@ Non-nil if a status changed."
           (setq changed t))))
     changed))
 
+(defun agent-panel-streamed (item &optional since)
+  "The output ACP streamed for ITEM, a string.
+With SINCE, a cell of its chunk list, only the chunks that came after it."
+  (let ((chunks (agent-panel-item-output item)) new)
+    (while (and chunks (not (eq chunks since)))
+      (push (car chunks) new)
+      (setq chunks (cdr chunks)))
+    (apply #'concat new)))
+
 (defun agent-panel-item-elapsed (item &optional now)
   "ITEM's run time in seconds, up to its end or NOW."
   (- (or (agent-panel-item-ended item) now (agent-panel--now))
@@ -238,9 +270,18 @@ Non-nil if a status changed."
                          :null-object nil :false-object nil)
     (error nil)))
 
+(defun agent-panel--file-size (file)
+  "FILE's size in bytes, through a link, or nil."
+  (file-attribute-size (file-attributes (file-truename file))))
+
+(defun agent-panel--file-mtime (file)
+  "When FILE was last written, through a link, a `float-time'; or nil."
+  (when-let* ((attributes (file-attributes (file-truename file))))
+    (float-time (file-attribute-modification-time attributes))))
+
 (defun agent-panel--file-tail (file bytes)
   "The last BYTES of FILE, decoded, or nil when unreadable."
-  (when-let* ((size (file-attribute-size (file-attributes file))))
+  (when-let* ((size (agent-panel--file-size file)))
     (with-temp-buffer
       (ignore-errors
         (insert-file-contents file nil (max 0 (- size bytes)) size)

@@ -13,6 +13,7 @@
 ;;; Code:
 
 (require 'agent-panel-track)
+(require 'agent-panel-follow)
 
 (defun agent-panel-codex--end-status (activity)
   "The status a subagent's ACTIVITY (not \"started\") ends it with."
@@ -22,12 +23,11 @@
 
 (defun agent-panel-codex--update (item tool-call meta)
   "Note what Codex's TOOL-CALL and META say of ITEM.
-Return the ends of the subagents this update completes."
-  (when-let* ((delta (map-nested-elt meta '(terminal_output_delta data))))
-    (when (stringp delta)
-      (setf (agent-panel-item-agent item) 'codex
-            (agent-panel-item-output item) (concat (agent-panel-item-output item) delta))
-      nil))
+Return the subagent task this call ends, as ((THREAD . STATUS))."
+  (when-let* ((delta (map-nested-elt meta '(terminal_output_delta data)))
+              ((stringp delta)))
+    (setf (agent-panel-item-agent item) 'codex)
+    (push delta (agent-panel-item-output item)))
   (let* ((input (map-elt tool-call :raw-input))
          (thread (and (consp input) (map-elt input 'agentThreadId)))
          (activity (and thread (map-elt input 'activityKind))))
@@ -40,39 +40,64 @@ Return the ends of the subagents this update completes."
                   (agent-panel-item-title item)
                   (file-name-nondirectory (or (map-elt input 'agentPath) thread)))
             nil)
-        ;; This call is the end of another: it is no item itself.
-        (setf (agent-panel-item-kind item) 'ignored)
-        (let ((status (agent-panel-codex--end-status activity)))
-          (delq nil (mapcar (lambda (other)
-                              (when (and (equal (agent-panel-item-task-id other) thread)
-                                         (eq (agent-panel-item-agent other) 'codex)
-                                         (not (eq other item)))
-                                (cons (agent-panel-item-id other) status)))
-                            (agent-panel-items))))))))
+        (list (cons thread (agent-panel-codex--end-status activity)))))))
 
 (defun agent-panel-codex--classify (item _tool-call _meta)
   "ITEM's kind: a subagent when Codex started one."
-  (when (and (eq (agent-panel-item-agent item) 'codex)
-             (eq (agent-panel-item-owner item) 'event)
+  (when (and (eq (agent-panel-item-owner item) 'event)
              (agent-panel-item-task-id item))
     'subagent))
 
 (defun agent-panel-codex--source (item)
   "A Codex subagent's rollout, by its thread id."
-  (when (and (eq (agent-panel-item-agent item) 'codex)
-             (eq (agent-panel-item-kind item) 'subagent))
-    (when-let* ((thread (agent-panel-item-task-id item))
-                ((string-match-p "\\`[[:xdigit:]-]+\\'" thread)))
-      (car (last (file-expand-wildcards
-                  (expand-file-name (concat "sessions/*/*/*/rollout-*-" thread ".jsonl")
-                                    (or (getenv "CODEX_HOME") "~/.codex"))))))))
+  (when-let* (((eq (agent-panel-item-kind item) 'subagent))
+              (thread (agent-panel-item-task-id item))
+              ((string-match-p "\\`[[:xdigit:]-]+\\'" thread)))
+    (car (last (file-expand-wildcards
+                (expand-file-name (concat "sessions/*/*/*/rollout-*-" thread ".jsonl")
+                                  (or (getenv "CODEX_HOME") "~/.codex")))))))
 
-(add-to-list 'agent-panel-extras
-             (list :name 'codex
-                   :update #'agent-panel-codex--update
-                   :classify #'agent-panel-codex--classify
-                   :source #'agent-panel-codex--source)
-             t)
+(defconst agent-panel-codex--summary-keys '(command cmd path query url)
+  "The input fields that name a Codex tool call, the first one present.")
+
+(defun agent-panel-codex--record (item record)
+  "Show RECORD, a line of ITEM's rollout.
+The rollout starts with the parent's context: the child's own work
+begins at its `thread_settings_applied'."
+  (let ((payload (map-elt record 'payload)))
+    (if (not (plist-get agent-panel-follow--state :started))
+        (when (and (equal (map-elt payload 'type) "thread_settings_applied")
+                   (equal (map-elt payload 'thread_id) (agent-panel-item-task-id item)))
+          (setq agent-panel-follow--state (plist-put agent-panel-follow--state :started t)))
+      (agent-panel-codex--show payload))))
+
+(defun agent-panel-codex--show (payload)
+  "Show PAYLOAD, a record of the child's own work."
+  (pcase (map-elt payload 'type)
+    ("agent_message"
+     (agent-panel-follow--entry "prompt" (agent-panel-follow--text (map-elt payload 'content))))
+    ("message"
+     (when (equal (map-elt payload 'role) "assistant")
+       (agent-panel-follow--insert
+        (concat (string-trim (agent-panel-follow--text (map-elt payload 'content))) "\n\n"))))
+    ((or "custom_tool_call" "function_call")
+     (agent-panel-follow--entry
+      (concat (map-elt payload 'name) "  "
+              (agent-panel-follow--summary (or (map-elt payload 'input) (map-elt payload 'arguments))
+                                           agent-panel-codex--summary-keys))
+      nil (map-elt payload 'call_id)))
+    ((or "custom_tool_call_output" "function_call_output")
+     (let ((out (map-elt payload 'output)))
+       (agent-panel-follow--result (map-elt payload 'call_id)
+                                   (if (stringp out) out (agent-panel-follow--text out)))))
+    ("task_complete"
+     (agent-panel-follow--insert "— task complete —\n" '(face shadow)))))
+
+(setf (alist-get 'codex agent-panel-extras)
+      (list :update #'agent-panel-codex--update
+            :classify #'agent-panel-codex--classify
+            :source #'agent-panel-codex--source
+            :record #'agent-panel-codex--record))
 
 (provide 'agent-panel-codex)
 ;;; agent-panel-codex.el ends here

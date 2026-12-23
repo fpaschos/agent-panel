@@ -16,6 +16,9 @@
 ;;; Code:
 
 (require 'agent-panel-track)
+(require 'agent-panel-follow)
+
+(declare-function agent-shell-session-id "agent-shell")
 
 (defconst agent-panel-claude-subagent-tools '("Agent" "Task")
   "Claude Code's tools that start a subagent.")
@@ -59,25 +62,20 @@
   "Claude Code's tools that stop a background task.")
 
 (defun agent-panel-claude--stops (item meta)
-  "The items a stop tool, ITEM, stopped: from its META's response.
+  "The task a stop tool, ITEM, stopped, from its META's response: ((ID . stopped)).
 The `.meta.json' of a subagent the agent stopped says nothing; this does."
   (when-let* (((member (agent-panel-item-tool item) agent-panel-claude-stop-tools))
               (response (map-nested-elt meta '(claudeCode toolResponse)))
               ((consp response))
               ((string-match-p "stopped\\|killed" (downcase (format "%s" (map-elt response 'message)))))
               (task (or (map-elt response 'task_id) (map-elt response 'shell_id))))
-    (setf (agent-panel-item-kind item) 'ignored)
-    (delq nil (mapcar (lambda (other)
-                        (when (equal (agent-panel-item-task-id other) task)
-                          (cons (agent-panel-item-id other) 'stopped)))
-                      (agent-panel-items)))))
+    (list (cons task 'stopped))))
 
 (defun agent-panel-claude--classify (item _tool-call _meta)
   "ITEM's kind, when Claude's tools say: a subagent or a background shell."
-  (when (eq (agent-panel-item-agent item) 'claude)
-    (let ((tool (agent-panel-item-tool item)))
-      (cond ((member tool agent-panel-claude-subagent-tools) 'subagent)
-            ((and (equal tool "Bash") (eq (agent-panel-item-owner item) 'poll)) 'shell)))))
+  (let ((tool (agent-panel-item-tool item)))
+    (cond ((member tool agent-panel-claude-subagent-tools) 'subagent)
+          ((and (equal tool "Bash") (eq (agent-panel-item-owner item) 'poll)) 'shell))))
 
 (defun agent-panel-claude--meta-file (item)
   "The `.meta.json' beside ITEM's transcript, or nil."
@@ -103,12 +101,16 @@ The `.meta.json' of a subagent the agent stopped says nothing; this does."
             ('nil 'stopped)
             ("0" 'done)
             (_ 'failed))
-          (float-time (file-attribute-modification-time (file-attributes (file-truename source)))))))
+          (agent-panel--file-mtime source))))
+
+(defun agent-panel-claude--squash (text)
+  "TEXT, quotes, backslashes and space dropped: how a ps line is matched."
+  (replace-regexp-in-string "[\"'\\\\[:space:]]+" "" text))
 
 (defun agent-panel-claude--command-key (command)
-  "COMMAND's start, quotes and runs of space dropped, to find it in a ps line."
-  (let ((key (replace-regexp-in-string "[\"'\\\\[:space:]]+" "" (or command ""))))
-    (substring key 0 (min 40 (length key)))))
+  "COMMAND's start, squashed, to find it in a ps line."
+  (let ((key (agent-panel-claude--squash (or command ""))))
+    (string-limit key 40)))
 
 (defun agent-panel-claude--shell-alive (item context)
   "Whether ITEM's shell runs, from CONTEXT's ps: t, nil, or `unknown'."
@@ -118,44 +120,37 @@ The `.meta.json' of a subagent the agent stopped says nothing; this does."
         'unknown
       (and (seq-some (lambda (args)
                        (and (string-search agent-panel-claude-shell-marker args)
-                            (string-search key (agent-panel-claude--command-key-of args))))
+                            (string-search key (agent-panel-claude--squash args))))
                      under)
            t))))
 
-(defun agent-panel-claude--command-key-of (args)
-  "ARGS, a process's command line, as `agent-panel-claude--command-key' keys it."
-  (replace-regexp-in-string "[\"'\\\\[:space:]]+" "" args))
-
 (defun agent-panel-claude--poll (item context)
   "ITEM's end, if it came: from its `.meta.json' or its shell, with CONTEXT."
-  (when (eq (agent-panel-item-agent item) 'claude)
-    (pcase (agent-panel-item-kind item)
-      ('subagent
-       (when-let* ((meta (agent-panel-claude--read-json (agent-panel-claude--meta-file item))))
-         (cond ((map-elt meta 'stoppedByUser) 'stopped)
-               ((map-elt meta 'finished) 'done))))
-      ('shell
-       (or (agent-panel-claude--shell-exit item)
-           (pcase (agent-panel-claude--shell-alive item context)
-             ('t (setf (agent-panel-item-alive-seen item) t) nil)
-             ;; Gone, once seen: never before, a quoting we can't match.
-             ('nil (when (agent-panel-item-alive-seen item) 'done))))))))
+  (pcase (agent-panel-item-kind item)
+    ('subagent
+     (when-let* ((meta (agent-panel-claude--read-json (agent-panel-claude--meta-file item))))
+       (cond ((map-elt meta 'stoppedByUser) 'stopped)
+             ((map-elt meta 'finished) 'done))))
+    ('shell
+     (or (agent-panel-claude--shell-exit item)
+         (pcase (agent-panel-claude--shell-alive item context)
+           ('t (setf (agent-panel-item-alive-seen item) t) nil)
+           ;; Gone, once seen: never before, a quoting we can't match.
+           ('nil (when (agent-panel-item-alive-seen item) 'done)))))))
 
 (defun agent-panel-claude--session-dir (item)
   "The directory of ITEM's Claude session, or nil."
   (when-let* ((buffer (agent-panel-item-session item))
               ((buffer-live-p buffer))
-              (id (ignore-errors (agent-shell-session-id :shell-buffer buffer))))
+              ;; No id yet while the session starts.
+              (id (condition-case nil (agent-shell-session-id :shell-buffer buffer) (error nil))))
     (car (file-expand-wildcards
           (expand-file-name (concat "projects/*/" id)
                             (or (getenv "CLAUDE_CONFIG_DIR") "~/.claude"))))))
 
-(declare-function agent-shell-session-id "agent-shell")
-
 (defun agent-panel-claude--source (item)
   "A foreground subagent's transcript, found by its tool-call id."
-  (when (and (eq (agent-panel-item-agent item) 'claude)
-             (eq (agent-panel-item-kind item) 'subagent))
+  (when (eq (agent-panel-item-kind item) 'subagent)
     (when-let* ((dir (agent-panel-claude--session-dir item)))
       (seq-some (lambda (meta-file)
                   (when (equal (map-elt (agent-panel-claude--read-json meta-file) 'toolUseId)
@@ -163,12 +158,44 @@ The `.meta.json' of a subagent the agent stopped says nothing; this does."
                     (concat (string-remove-suffix ".meta.json" meta-file) ".jsonl")))
                 (file-expand-wildcards (expand-file-name "subagents/*.meta.json" dir))))))
 
-(add-to-list 'agent-panel-extras
-             (list :name 'claude
-                   :update #'agent-panel-claude--update
-                   :classify #'agent-panel-claude--classify
-                   :poll #'agent-panel-claude--poll
-                   :source #'agent-panel-claude--source))
+(defconst agent-panel-claude--summary-keys '(command description file_path pattern path query url prompt)
+  "The input fields that name a Claude tool call, the first one present.")
+
+(defun agent-panel-claude--prompt (text)
+  "Show TEXT, a user message: the first is the prompt; skip system tags."
+  (cond ((string-prefix-p "<" text))
+        ((= (buffer-size) 0) (agent-panel-follow--entry "prompt" text))
+        (t (agent-panel-follow--insert (concat text "\n")))))
+
+(defun agent-panel-claude--record (_item record)
+  "Show RECORD, a line of a subagent's transcript."
+  (let ((content (map-nested-elt record '(message content))))
+    (pcase (map-elt record 'type)
+      ("user"
+       (if (stringp content)
+           (agent-panel-claude--prompt content)
+         (dolist (part content)
+           (pcase (map-elt part 'type)
+             ("tool_result"
+              (agent-panel-follow--result (map-elt part 'tool_use_id)
+                                          (agent-panel-follow--text (map-elt part 'content))))
+             ("text" (agent-panel-claude--prompt (map-elt part 'text)))))))
+      ("assistant"
+       (dolist (part (if (listp content) content))
+         (pcase (map-elt part 'type)
+           ("text" (agent-panel-follow--insert (concat (string-trim (map-elt part 'text)) "\n\n")))
+           ("tool_use"
+            (agent-panel-follow--entry
+             (concat (map-elt part 'name) "  "
+                     (agent-panel-follow--summary (map-elt part 'input) agent-panel-claude--summary-keys))
+             nil (map-elt part 'id)))))))))
+
+(setf (alist-get 'claude agent-panel-extras)
+      (list :update #'agent-panel-claude--update
+            :classify #'agent-panel-claude--classify
+            :poll #'agent-panel-claude--poll
+            :source #'agent-panel-claude--source
+            :record #'agent-panel-claude--record))
 
 (provide 'agent-panel-claude)
 ;;; agent-panel-claude.el ends here
