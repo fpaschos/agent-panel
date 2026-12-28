@@ -8,7 +8,8 @@
 #   scripts/melpazoid.sh
 #
 # Needs Docker, python3 and git. MELPAZOID (default .deps/melpazoid) is
-# melpazoid's clone, cloned if it isn't there; RECIPE the recipe, as it will
+# melpazoid's clone, cloned if it isn't there, at its latest commit, not
+# pinned: MELPA reviews with today's melpazoid; RECIPE the recipe, as it will
 # be written for MELPA; EXIST_OK=true once agent-panel is on MELPA.
 
 set -euo pipefail

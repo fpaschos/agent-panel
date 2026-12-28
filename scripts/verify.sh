@@ -33,7 +33,7 @@ while [ ! -e "$dir/done" ] && [ $SECONDS -lt $deadline ]; do
     if [ -n "${RECORD:-}" ]; then
       screencapture -x -v -V "$RECORD" -R "$(cat "$dir/shot-request")" "$dir/frame.mov" 2>>"$dir/shot.err"
     fi
-    if screencapture -x -R "$(cat "$dir/shot-request")" "$dir/frame.png" 2>"$dir/shot.err" && [ -s "$dir/frame.png" ]; then
+    if screencapture -x -R "$(cat "$dir/shot-request")" "$dir/frame.png" 2>>"$dir/shot.err" && [ -s "$dir/frame.png" ]; then
       touch "$dir/shot-done"; [ -n "$front" ] && open -b "$front"
     else
       touch "$dir/shot-failed"
