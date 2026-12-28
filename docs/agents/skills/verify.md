@@ -18,6 +18,8 @@
 service, with agent-panel reloaded from this tree), it starts a throwaway `agent-shell-new-temp-shell` session, not
 displayed, sends the path's prompt (`scripts/verify.el`), samples the strip every 2 s, opens a frame of its own with the
 session and a live buffer for one screenshot, and kills the session at the end. No window of the user's changes.
+`RECORD=N` films that frame for N seconds first (`frame.mov`; the frame stays in front that long): the README's GIF,
+`docs/images/strip.gif`, is its first 8 s, cropped to the session's lower half (no home paths, no usage figures).
 
 Evidence folder, printed last: `/tmp/agent-panel-verify/<time>-<path>/`:
 

@@ -7,7 +7,8 @@
 # throwaway agent-shell session, not displayed); takes the screenshot the
 # run asks for (`screencapture' of its own frame); waits for `done'. Prints
 # the evidence folder last; exits 0 only when every check in summary.json
-# passes.
+# passes. RECORD=N films that frame for N seconds first (frame.mov), its
+# strip and live buffer moving: what the README's GIF is made from.
 
 set -u
 path=${1:-}
@@ -29,6 +30,9 @@ while [ ! -e "$dir/done" ] && [ $SECONDS -lt $deadline ]; do
   if [ -e "$dir/shot-request" ] && [ ! -e "$dir/shot-done" ] && [ ! -e "$dir/shot-failed" ]; then
     front=$(lsappinfo info -only bundleid "$(lsappinfo front)" 2>/dev/null | sed -n 's/.*="\(.*\)"/\1/p')
     open -a Emacs; sleep 1
+    if [ -n "${RECORD:-}" ]; then
+      screencapture -x -v -V "$RECORD" -R "$(cat "$dir/shot-request")" "$dir/frame.mov" 2>>"$dir/shot.err"
+    fi
     if screencapture -x -R "$(cat "$dir/shot-request")" "$dir/frame.png" 2>"$dir/shot.err" && [ -s "$dir/frame.png" ]; then
       touch "$dir/shot-done"; [ -n "$front" ] && open -b "$front"
     else

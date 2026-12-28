@@ -2,6 +2,8 @@
 
 See what an [agent-shell](https://github.com/xenodium/agent-shell) session runs in the background.
 
+![The strip under the input: two subagents and a shell running, then one done; the count in the mode line](docs/images/strip.gif)
+
 - **Strip.** A line under the input, only while something runs: `● Explore · find the hooks 1m12s`, one entry per
   item while they fit, else counts (`● 2 agents · 1 shell · ✓ 1 done`). `✓` stays 10 s; `✗` stays until you open it or
   send the next prompt. `● N C-c C-j` in the mode line (`agent-panel-key-hint`).
