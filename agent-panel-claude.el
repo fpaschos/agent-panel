@@ -2,7 +2,7 @@
 
 ;; Copyright (C) 2026 Fotis Paschos
 
-;; Author: Fotis Paschos
+;; Author: Fotis Paschos <https://github.com/fpaschos>
 
 ;; This file is not part of GNU Emacs.
 

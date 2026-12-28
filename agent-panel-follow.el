@@ -2,7 +2,7 @@
 
 ;; Copyright (C) 2026 Fotis Paschos
 
-;; Author: Fotis Paschos
+;; Author: Fotis Paschos <https://github.com/fpaschos>
 
 ;; This file is not part of GNU Emacs.
 
@@ -162,7 +162,7 @@ any other is output."
       ""
     (with-temp-buffer
       (set-buffer-multibyte nil)
-      (ignore-errors (insert-file-contents-literally file nil beg end))
+      (ignore-error file-error (insert-file-contents-literally file nil beg end))
       (buffer-string))))
 
 (defun agent-panel-follow--reset ()
@@ -280,8 +280,8 @@ j    its row in the chat      q          back to the list"
 
 ;; ====== THE MODE ======
 
-(declare-function evil-set-initial-state "evil-core")
-(declare-function evil-define-key* "evil-core")
+(declare-function evil-set-initial-state "ext:evil-core")
+(declare-function evil-define-key* "ext:evil-core")
 
 (defun agent-panel-follow-evil-keys (map)
   "Under evil, start this mode in normal state with MAP's keys there too.

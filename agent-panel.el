@@ -2,7 +2,7 @@
 
 ;; Copyright (C) 2026 Fotis Paschos
 
-;; Author: Fotis Paschos
+;; Author: Fotis Paschos <https://github.com/fpaschos>
 ;; URL: https://github.com/fpaschos/agent-panel
 ;; Version: 0.1.0
 ;; Package-Requires: ((emacs "29.1") (agent-shell "1.0.8"))
@@ -263,7 +263,8 @@ A failed item stays shown until opened, with no time: no tick for it."
   "The pid of the session's adapter process, or nil.
 The one private read (agent-shell has no public accessor)."
   (when-let* (((boundp 'agent-shell--state))
-              (process (ignore-errors (map-elt (map-elt agent-shell--state :client) :process)))
+              (process (ignore-error cl-no-applicable-method
+                         (map-elt (map-elt agent-shell--state :client) :process)))
               ((processp process))
               ((process-live-p process)))
     (process-id process)))
@@ -517,7 +518,7 @@ c    copy its id              o    open the file it reads
           (agent-panel-duration (agent-panel-item-elapsed item))
           (agent-panel-item-status item)))
 
-(declare-function consult--read "consult")
+(declare-function consult--read "ext:consult")
 
 (defun agent-panel-pick ()
   "Filter the session's items by typing; moving previews one in the panel.

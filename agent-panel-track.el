@@ -2,7 +2,7 @@
 
 ;; Copyright (C) 2026 Fotis Paschos
 
-;; Author: Fotis Paschos
+;; Author: Fotis Paschos <https://github.com/fpaschos>
 
 ;; This file is not part of GNU Emacs.
 
@@ -310,7 +310,7 @@ With SINCE, a cell of its chunk list, only the chunks that came after it."
   "The last BYTES of FILE, decoded, or nil when unreadable."
   (when-let* ((size (agent-panel--file-size file)))
     (with-temp-buffer
-      (ignore-errors
+      (ignore-error file-error
         (insert-file-contents file nil (max 0 (- size bytes)) size)
         (buffer-string)))))
 
