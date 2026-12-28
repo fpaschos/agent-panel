@@ -15,7 +15,7 @@ SHELL_MAKER_SHA = 6745635b4f5e62c3fe07a0f09b8dd4d92b79839d
 # package-lint, for `make lint`.
 PACKAGE_LINT_SHA = 1865be780a16098f972fef50a52b21ca6ee04df9
 
-.PHONY: all deps compile lint package-lint checkdoc test clean
+.PHONY: all deps compile lint package-lint checkdoc melpazoid test clean
 
 all: compile lint test
 
@@ -53,6 +53,11 @@ package-lint:
 
 checkdoc:
 	$(BATCH) -l scripts/checkdoc-batch.el $(ELS)
+
+# MELPA's review in a container with the newest Emacs (Docker; a warning
+# fails it): scripts/melpazoid.sh, as CI runs it.
+melpazoid:
+	DEPS_DIR=$(DEPS_DIR) scripts/melpazoid.sh
 
 # The tests, out of reach of the user's Emacs server (scripts/test.sh).
 test:

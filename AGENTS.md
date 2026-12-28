@@ -46,7 +46,9 @@ and hooks: keep it out of the package.
 ## Checks
 
 `make deps` once (agent-shell, acp, shell-maker at the pinned commits, and package-lint),
-then `make compile` (warnings are errors), `make lint` (package-lint and checkdoc) and `make test` pass. Tests are black-box ERT scenarios that replay ACP traffic recorded from real
+then `make compile` (warnings are errors), `make lint` (package-lint and checkdoc) and `make test` pass, and
+`make melpazoid` (Docker: MELPA's review, a warning fails it) reports no finding. CI runs the same (`.github/workflows`).
+Tests are black-box ERT scenarios that replay ACP traffic recorded from real
 sessions (`tests/fixtures/*.eld`) and fake files on disk; they run in `emacs -Q --batch`, never in the user's Emacs.
 
 To record new traffic: subscribe a function to a throwaway session (`agent-shell-new-temp-shell`) that appends
