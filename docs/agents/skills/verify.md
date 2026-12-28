@@ -45,5 +45,6 @@ Evidence folder, printed last: `/tmp/agent-panel-verify/<time>-<path>/`:
 ## Limits
 
 macOS only (`screencapture`). A run takes 1 to 3 minutes and one throwaway agent turn (a few cents). The screenshot needs macOS screen-recording
-permission for the terminal running it; without it, `screenshot` fails and the rest stands. The filter's typing and
+permission for the terminal running it, and an unlocked screen (locked: `shot.err` says "could not create image from
+rect"); without either, `screenshot` fails and the rest stands. The filter's typing and
 preview are not proven by the harness (path 4).
